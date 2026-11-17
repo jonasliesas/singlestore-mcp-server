@@ -176,6 +176,20 @@ Studio adds no rights. The default connection in the ConfigMap only pre-fills ho
 Give each colleague their **own** SingleStore user rather than a shared admin: the Studio repository shows people
 outside the monitor group the queries of the SingleStore user they sign in as, so a shared login shares that view.
 
+**Demo environments with one shared SingleStore user** (opt-in): set `STUDIO_DEFAULT_S2_USER` in the ConfigMap to that
+user, and optionally its password as `STUDIO_DEFAULT_S2_PASSWORD` in the Secret (step 6; without it each user types the
+password once in Connections). Then restart the hub (`kubectl -n speedystore-studio rollout restart deploy/studio-hub`).
+At each sign-in Studio sets every user's default connection to that user, host, port and database (users who had
+it already get it updated; their other connections stay). What that means:
+- Everyone has the shared user's rights, and SingleStore's own logs show that one user, not who ran a query
+  (Studio's audit log still shows which SAS user signed in when).
+- The Studio repository shows people outside the monitor group the queries of the SingleStore user they sign in as -
+  with a shared user, that's everyone's queries.
+- The password is in each user's Studio process: members of the notebook group can read it from a notebook.
+
+To go back to personal users, empty `STUDIO_DEFAULT_S2_USER`, remove the password from the Secret and restart; users
+then change the user name in Connections themselves.
+
 ## 7b. Studio repository (`SSSTUDIO`)
 
 One **collector** in the hub pod watches the cluster for everyone: it samples the Cluster Monitor's metrics once a

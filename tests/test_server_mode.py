@@ -174,6 +174,33 @@ def test_seed_sets_up_viya_and_a_default_connection(server: dict[str, Any]) -> N
     assert json.loads(connections.get_password("sas-viya:Zeus#token"))["access"] == "fake-access-2"
 
 
+def test_seed_with_a_shared_singlestore_user(server: dict[str, Any]) -> None:
+    """STUDIO_DEFAULT_S2_USER (opt-in): the hub owns the default connection - the shared user and its password are
+    stored, and a changed address / user / password reaches the user at the next sign-in. Other connections stay."""
+    from singlestore_mcp import connections
+    from singlestore_mcp.studio_server import apply_seed
+
+    s2 = {"name": "SingleStore", "host": "svc-s2-ddl", "port": "3306", "user": "demo", "shared": True,
+          "password": "not-a-real-one"}
+    assert apply_seed({"singlestore": s2}) == {"singlestore": "SingleStore"}
+    p = connections.active()
+    assert p.name == "SingleStore" and p.user == "demo" and connections.get_password(p.name) == "not-a-real-one"
+    connections.save({"name": "Mine", "host": "other.example", "user": "me"})
+    connections.save({"name": "SingleStore", "host": "typo", "user": "alice", "ssl_disabled": True},
+                     original_name="SingleStore")
+    new = {**s2, "host": "svc-s2-ddl.s2.svc.cluster.local", "password": "rotated-not-real"}
+    assert apply_seed({"singlestore": new}) == {"singlestore": "SingleStore"}
+    p = connections.get("SingleStore")
+    assert (p.host, p.user, p.ssl_disabled) == ("svc-s2-ddl.s2.svc.cluster.local", "demo", True)
+    assert connections.get_password("SingleStore") == "rotated-not-real"
+    assert connections.get("Mine").host == "other.example"
+    # Without a password in the seed (not in the Secret) the one the user typed stays.
+    connections.save({"name": "SingleStore", "host": p.host, "user": "demo"}, password="typed-not-real",
+                     original_name="SingleStore")
+    apply_seed({"singlestore": {k: v for k, v in new.items() if k != "password"}})
+    assert connections.get_password("SingleStore") == "typed-not-real"
+
+
 def test_sas_client_secret_only_for_its_client() -> None:
     server_mode.set_sas_client("studio-hub", "test-secret")
     try:

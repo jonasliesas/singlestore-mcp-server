@@ -108,7 +108,9 @@ def apply_access(acc: dict[str, Any], viya_name: str = "") -> None:
 def apply_seed(seed: dict[str, Any]) -> dict[str, Any]:
     """Put the hub's sign-in and defaults into this user's state: the SAS Viya connection with the user's token
     (from the hub's SAS Logon sign-in), and a default SingleStore connection (host/port/database, no password)
-    if the user has none of that name yet. Returns what was done (no secrets)."""
+    if the user has none of that name yet. With a shared SingleStore user (``shared``) the hub owns that
+    connection: it is kept up to date (address, user, the shared password if given). Returns what was done (no
+    secrets)."""
     from . import connections, sas_viya
 
     done: dict[str, Any] = {}
@@ -142,14 +144,26 @@ def apply_seed(seed: dict[str, Any]) -> dict[str, Any]:
         done["viya"] = name
     s2 = seed.get("singlestore") or {}
     if s2.get("host") and s2.get("name"):
-        if not any(p.name == s2["name"] for p in connections.profiles()):
+        name = str(s2["name"])
+        values = {"name": name, "host": s2["host"], "port": int(s2.get("port") or 3306),
+                  "user": s2.get("user") or "", "database": s2.get("database") or None,
+                  "ssl_disabled": bool(s2.get("ssl_disabled"))}
+        existing = next((p for p in connections.profiles() if p.name == name and not p.builtin), None)
+        if existing is None:
             fresh = not [p for p in connections.profiles() if not p.builtin]
-            connections.save({"name": s2["name"], "host": s2["host"], "port": int(s2.get("port") or 3306),
-                              "user": s2.get("user") or "", "database": s2.get("database") or None,
-                              "ssl_disabled": bool(s2.get("ssl_disabled"))})
+            connections.save(values, password=s2.get("password") or None)
             if fresh:
-                connections.activate(s2["name"])
-            done["singlestore"] = s2["name"]
+                connections.activate(name)
+            done["singlestore"] = name
+        elif s2.get("shared"):
+            # The shared user (STUDIO_DEFAULT_S2_USER): the hub owns this connection, so a changed address, user or
+            # password reaches every user at their next sign-in. The user's other connections stay as they are.
+            if (existing.host, existing.port, existing.user, existing.database) != \
+                    (values["host"], values["port"], values["user"], values["database"]) or s2.get("password"):
+                keep = {**existing.__dict__, "ssl_disabled": existing.ssl_disabled or bool(s2.get("ssl_disabled"))}
+                connections.save({**keep, **{k: v for k, v in values.items() if k != "ssl_disabled"}},
+                                 password=s2.get("password") or None, original_name=name)
+                done["singlestore"] = name
     return done
 
 

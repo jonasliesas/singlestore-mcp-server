@@ -44,6 +44,11 @@ data:
   STUDIO_DEFAULT_S2_HOST: "<singlestore-host-or-service>"
   STUDIO_DEFAULT_S2_PORT: "3306"
   STUDIO_DEFAULT_S2_DATABASE: ""
+  # Optional, for demo environments without personal SingleStore users: one shared SingleStore user for everyone's
+  # default connection (empty = each user signs in as their SAS user id, the default). Its password can go in the
+  # Secret as STUDIO_DEFAULT_S2_PASSWORD (else each user types it once). Studio then keeps that connection the same for
+  # everyone at each sign-in. Everyone shares that user's rights and its query history (ADMIN-GUIDE 7).
+  STUDIO_DEFAULT_S2_USER: ""
   # Notebooks: off | local | gateway, for members of SpeedyStoreStudioNotebooks only.
   #   local   = kernels in each notebook user's own Studio process (test version: Jonas + one colleague). No isolation
   #             between users' kernels - test use with a few trusted users only.

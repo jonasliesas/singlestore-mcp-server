@@ -294,6 +294,8 @@ Claude Code for a later "Ask Claude" switch. Kubernetes manifests: [k8s/](k8s/).
 | `STUDIO_IDLE_MINUTES` | `30` | Idle stop |
 | `STUDIO_SESSION_HOURS` | `10` | Sign-in lifetime |
 | `STUDIO_DEFAULT_S2_NAME/HOST/PORT/DATABASE` | none | Pre-filled SingleStore connection (no password) |
+| `STUDIO_DEFAULT_S2_USER` | none (each user's SAS user id) | Opt-in, demo environments: one shared SingleStore user for everyone's default connection, kept up to date at each sign-in (ADMIN-GUIDE 7) |
+| `STUDIO_DEFAULT_S2_PASSWORD` | none | **Secret**, only with `STUDIO_DEFAULT_S2_USER`: the shared user's password, stored in each user's encrypted secrets (notebook users can read it) |
 | `STUDIO_NOTEBOOKS` | `off` | `off`, `local` (kernels in each notebook user's own Studio process) or `gateway` (kernels on the kernel gateway, step 2a). Neither isolates users' kernels from each other - a named group of colleagues only |
 | `STUDIO_GATEWAY_URL` | none | gateway: the kernel gateway (`http://studio-gateway:8888`) |
 | `STUDIO_GATEWAY_AUTH_TOKEN` | none | **Secret** (`studio-gateway`), 32+ characters: hub and gateway pod; never a Studio or kernel |

@@ -280,7 +280,8 @@ class Spawner:
 
     def seed(self, user: str, tokens: dict[str, Any] | None) -> dict[str, Any]:
         """What a new or running Studio gets: the Viya connection with the user's sign-in and the default
-        SingleStore connection (no password)."""
+        SingleStore connection (the user's own SingleStore user, no password; or the shared user and its password
+        when STUDIO_DEFAULT_S2_USER is set). Never logged: it holds tokens and maybe that password."""
         viya: dict[str, Any] = {"name": self.cfg.viya_name, "url": self.cfg.viya_url, "client_id": self.cfg.client_id,
                                 "ssl_verify": self.cfg.viya_verify, "activate": True}
         if self.cfg.viya_compute_context:
@@ -294,7 +295,14 @@ class Spawner:
         out["access"] = {"notebooks": self.notebooks_for(user), "viya_url": self.cfg.viya_url,
                          "rules": rules.to_json() if rules.wants_groups else None}
         if self.cfg.default_s2.get("host"):
-            out["singlestore"] = {**self.cfg.default_s2, "user": user}
+            s2: dict[str, Any] = {**self.cfg.default_s2}
+            if s2.get("user"):  # shared user (opt-in): the hub keeps this connection the same for everyone
+                s2["shared"] = True
+                if self.cfg.default_s2_password:
+                    s2["password"] = self.cfg.default_s2_password
+            else:  # default: the user's own SingleStore user, named like their SAS user id
+                s2["user"] = user
+            out["singlestore"] = s2
         if self.collector is not None:
             out["collector"] = self.collector_seed(user)
         return out

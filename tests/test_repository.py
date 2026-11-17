@@ -365,6 +365,33 @@ def test_hub_settings_for_the_repository(monkeypatch: pytest.MonkeyPatch, tmp_pa
         config.load()
 
 
+def test_default_connection_user_own_or_shared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Default: each user's default connection signs in as their SAS user id. STUDIO_DEFAULT_S2_USER (opt-in): one
+    shared SingleStore user for everyone, with its password from the Secret if given."""
+    from singlestore_mcp.hub import config
+    from singlestore_mcp.hub.audit import Audit
+    from singlestore_mcp.hub.spawner import Spawner
+
+    for k, v in {"STUDIO_VIYA_URL": "https://viya.example", "STUDIO_MASTER_KEY": "m" * 40, "STUDIO_DATA_DIR": str(tmp_path),
+                 "STUDIO_DEFAULT_S2_HOST": "10.1.2.3"}.items():
+        monkeypatch.setenv(k, v)
+    for k in ("STUDIO_DEFAULT_S2_USER", "STUDIO_DEFAULT_S2_PASSWORD", "STUDIO_COLLECTOR_PASSWORD"):
+        monkeypatch.delenv(k, raising=False)
+    seed = Spawner(config.load(), Audit(tmp_path / "a.jsonl", echo=False)).seed("alice", None)["singlestore"]
+    assert seed == {"name": "SingleStore", "host": "10.1.2.3", "user": "alice"}
+
+    monkeypatch.setenv("STUDIO_DEFAULT_S2_USER", "demo")
+    seed = Spawner(config.load(), Audit(tmp_path / "a.jsonl", echo=False)).seed("alice", None)["singlestore"]
+    assert seed["user"] == "demo" and seed["shared"] is True and "password" not in seed
+    monkeypatch.setenv("STUDIO_DEFAULT_S2_PASSWORD", "not-a-real-one")
+    cfg = config.load()
+    assert "not-a-real-one" not in repr(cfg)
+    assert Spawner(cfg, Audit(tmp_path / "a.jsonl", echo=False)).seed("bob", None)["singlestore"]["password"] == "not-a-real-one"
+    monkeypatch.delenv("STUDIO_DEFAULT_S2_USER")
+    with pytest.raises(SystemExit):  # a password without the shared user would be meaningless
+        config.load()
+
+
 def test_studios_get_a_token_with_what_they_may_see(tmp_path: Path) -> None:
     from singlestore_mcp.hub.audit import Audit
     from singlestore_mcp.hub.collector import CollectorProcess

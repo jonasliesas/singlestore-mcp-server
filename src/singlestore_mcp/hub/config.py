@@ -84,6 +84,9 @@ class HubConfig:
     assistant: bool = False
     metrics: bool = True
     default_s2: dict[str, str] = field(default_factory=dict)
+    # Shared SingleStore user (STUDIO_DEFAULT_S2_USER, opt-in): every user's default connection signs in as this one
+    # user instead of their SAS user id; its password (from a Secret, optional) goes into each user's encrypted store.
+    default_s2_password: str = field(default="", repr=False)
     python: str = ""                      # Python that runs the Studio processes (default: this one)
     # The Studio repository (``collector``): on when the service account's password is set (a Secret).
     repository_db: str = "SSSTUDIO"
@@ -207,7 +210,7 @@ def load() -> HubConfig:
     from ..server_mode import pip_settings
 
     pip_mode, pip_index = pip_settings()
-    default_s2 = {k: _env(f"STUDIO_DEFAULT_S2_{k.upper()}") for k in ("name", "host", "port", "database")}
+    default_s2 = {k: _env(f"STUDIO_DEFAULT_S2_{k.upper()}") for k in ("name", "host", "port", "database", "user")}
     default_s2 = {k: v for k, v in default_s2.items() if v}
     if default_s2.get("host"):
         default_s2.setdefault("name", "SingleStore")
@@ -253,6 +256,7 @@ def load() -> HubConfig:
         assistant=_flag("STUDIO_ASSISTANT", False),
         metrics=_flag("STUDIO_METRICS", True),
         default_s2=default_s2,
+        default_s2_password=_env("STUDIO_DEFAULT_S2_PASSWORD"),
         python=_env("STUDIO_PYTHON"),
         repository_db=_env("STUDIO_REPOSITORY_DB") or "SSSTUDIO",
         collector_user=_env("STUDIO_COLLECTOR_USER") or "svc_studio_collector",
@@ -263,6 +267,9 @@ def load() -> HubConfig:
             "ssl_disabled": _env("STUDIO_COLLECTOR_SSL_DISABLED"), "ssl_ca": _env("STUDIO_COLLECTOR_SSL_CA"),
         }.items() if v},
     )
+    if cfg.default_s2_password and not (default_s2.get("user") and default_s2.get("host")):
+        raise SystemExit("STUDIO_DEFAULT_S2_PASSWORD is the shared user's password: it needs STUDIO_DEFAULT_S2_USER and "
+                         "STUDIO_DEFAULT_S2_HOST.")
     if cfg.repository_db and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", cfg.repository_db):
         raise SystemExit("STUDIO_REPOSITORY_DB is a database name (letters, digits and _).")
     if cfg.oauth_mode == "redirect" and cfg.client_id == "vscode":
