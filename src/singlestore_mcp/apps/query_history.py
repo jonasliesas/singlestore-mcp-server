@@ -50,7 +50,35 @@ def _query(sql: str, params: tuple[Any, ...] = (), database: str | None = None) 
 # ------------------------------------------------------------------ the list
 
 
-def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int = _MAX_EVENTS) -> dict[str, Any]:
+# The plan cache and the trace's configuration change slowly, and every MV_ read asks all nodes: a refresh reuses
+# them for a while instead of reading them each time (the list of queries itself is always read). "Full refresh"
+# (``fresh``) reads everything again. Auto-refresh runs every 30 s, so the plans are read every other time.
+_PLANS_TTL_S = 60.0
+_TRACE_TTL_S = 60.0
+_cache: dict[tuple[str, str, str], tuple[float, Any]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cached(kind: str, ttl: float, fresh: bool, read: Any, ok: Any = lambda v: v is not None) -> tuple[Any, float]:
+    """(value, its age in seconds) from the cache for this cluster and user, or ``read()`` when stale, missing or
+    ``fresh``. Failed reads (``ok`` false) aren't kept, so the next refresh tries again."""
+    from .. import connections
+
+    p = connections.active()
+    key = (kind, history_store.source_id(), p.user if p else "")
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and not fresh and time.monotonic() - hit[0] < ttl:
+        return hit[1], round(time.monotonic() - hit[0], 1)
+    value = read()
+    if ok(value):
+        with _cache_lock:
+            _cache[key] = (time.monotonic(), value)
+    return value, 0.0
+
+
+def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int = _MAX_EVENTS,
+            fresh: bool = False) -> dict[str, Any]:
     min_ms = max(MIN_RUNTIME_MS, int(min_ms or MIN_RUNTIME_MS))
     limit = max(1, min(_MAX_EVENTS, int(limit)))
     where = ["EVENT_TYPE = 'Query_completion'", "DETAILS::%%duration_ms >= %s"]
@@ -66,7 +94,7 @@ def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int
         except Exception:  # noqa: BLE001 - no access to the plan cache: the list works without it
             return None
 
-    rows, info, offset, _synced, trace, plans = db.parallel(
+    rows, info, _synced, (trace, trace_age), (plans, plans_age) = db.parallel(
         lambda: _query(
             "SELECT NODE_ID, NODE_START_EPOCH_S, EVENT_ID, TIME,"
             " DETAILS::%%duration_ms AS ms, DETAILS::$start_time AS started, DETAILS::$user_name AS user,"
@@ -78,19 +106,21 @@ def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int
             " ORDER BY TIME DESC LIMIT %s",
             (*params, limit),
         ),
+        # The history's size and, in the same statement, the cluster's clock offset from UTC (so the app can show
+        # times in the viewer's time zone). An aggregate always returns one row, also on an empty history.
         lambda: _query(
-            "SELECT COUNT(*) AS events, MIN(TIME) AS oldest, MAX(TIME) AS newest"
+            "SELECT COUNT(*) AS events, MIN(TIME) AS oldest, MAX(TIME) AS newest,"
+            " TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS offset_min, NOW() AS now"
             " FROM information_schema.MV_TRACE_EVENTS WHERE EVENT_TYPE = 'Query_completion'"
         ),
-        # The cluster's clock offset from UTC, so the app can show times in the viewer's time zone.
-        lambda: _query("SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS offset_min, NOW() AS now"),
         # Keep the local copy for the Trends tab up to date (only events newer than the last sync).
         history_store.safe_sync,
-        trace_status,
+        lambda: _cached("trace", _TRACE_TTL_S, fresh, trace_status, ok=lambda v: not v.get("error")),
         # Every statement's totals since its plan was compiled (also the fast ones the trace leaves out),
         # copied into the local store too.
-        live_plans,
+        lambda: _cached("plans", _PLANS_TTL_S, fresh, live_plans),
     )
+    offset = info
     events = [{
         "key": f"{r['NODE_ID']}:{r['NODE_START_EPOCH_S']}:{r['EVENT_ID']}",
         "node_id": int(r["NODE_ID"]),
@@ -135,6 +165,8 @@ def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int
         "plan_stats": plan_stats,
         "plans": plan_list,
         "plancache_error": None if plans is not None else "The plan cache couldn't be read (MV_PLANCACHE).",
+        # How old the reused reads are (0: read now): the plan figures and the trace's state.
+        "cache_age_s": {"plans": plans_age, "trace": trace_age},
     }
 
 
@@ -1172,9 +1204,11 @@ def _first_slice(data: dict[str, Any], keep: int = _FIRST_SLICE) -> dict[str, An
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
-def query_history_data(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int = _MAX_EVENTS) -> CallToolResult:
-    """Refresh the Query History list."""
-    data = collect(min_ms, hours, limit)
+def query_history_data(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int = _MAX_EVENTS,
+                       fresh: bool = False) -> CallToolResult:
+    """Refresh the Query History list. The plan cache and trace state are reused for up to a minute; ``fresh``
+    reads everything again (the "Full refresh" button)."""
+    data = collect(min_ms, hours, limit, fresh=fresh)
     return tool_result(_summary(data), data)
 
 

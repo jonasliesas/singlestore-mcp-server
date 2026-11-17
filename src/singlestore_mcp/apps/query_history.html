@@ -1142,7 +1142,12 @@ function render() {
       traceChip(),
       h("label", { class: "qh-field", title: `Refresh every ${REFRESH_MS / 1000} s` },
         h("input", { type: "checkbox", checked: state.auto, onchange: (e) => setAuto(e.target.checked) }), "Auto-refresh"),
-      h("button", { class: "s2-btn", onclick: () => refresh(), disabled: state.loading }, state.loading ? h("span", { class: "s2-spinner" }) : null, "Refresh"),
+      h("button", { class: "s2-btn", onclick: () => refresh(), disabled: state.loading,
+        title: "Read the list of queries again (plan figures and trace state are reused for up to a minute)" },
+        state.loading ? h("span", { class: "s2-spinner" }) : null, "Refresh"),
+      h("button", { class: "s2-btn", onclick: () => refresh(true), disabled: state.loading,
+        title: `Read everything again now, also the plan cache and the trace state${planAge() ? ` (plan figures are ${planAge()} old)` : ""}` },
+        "Full refresh"),
       S2.openInBrowserButton("query_history", () => ({ min_seconds: state.minSeconds, ...(state.hours ? { hours: Number(state.hours) } : {}), ...(state.tab !== "queries" ? { tab: state.tab } : {}) })),
       S2.fullscreenButton()),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
@@ -1777,12 +1782,19 @@ function reportContext() {
       .map((q) => `${q.old_median_ms ?? "?"} ms -> ${q.new_median_ms ?? "?"} ms${q.rows_match === false ? " (row counts differ)" : ""}`).join("; ")}` : ""));
 }
 
-async function refresh() {
+// How old the reused plan figures are ("" when read with this refresh).
+function planAge() {
+  const s = state.data?.cache_age_s?.plans;
+  return s >= 1 ? `${Math.round(s)} s` : "";
+}
+
+async function refresh(full = false) {
   if (state.loading) return;
   state.loading = true;
   render();
   try {
-    state.data = await S2.callTool("query_history_data", { min_ms: Math.round(state.minSeconds * 1000), ...(state.hours ? { hours: Number(state.hours) } : {}) });
+    state.data = await S2.callTool("query_history_data", { min_ms: Math.round(state.minSeconds * 1000),
+      ...(state.hours ? { hours: Number(state.hours) } : {}), ...(full ? { fresh: true } : {}) });
     state.error = null;
     if (state.selected && !state.data.events.some((e) => e.key === state.selected)) state.selected = null;
   } catch (e) { state.error = e; }

@@ -452,6 +452,17 @@ def test_query_history_copy_tabs_trends(ui, app_url) -> None:
         assert clip.strip(), "clipboard is empty after Copy SQL"
         assert " ".join(clip.split()).startswith(shown[:25]), f"clipboard {clip[:80]!r} doesn't match the row {shown[:80]!r}"
 
+    # Refresh reuses the plan figures for a while; Full refresh asks for everything again (``fresh``).
+    sent: list[dict] = []
+    page.on("request", lambda r: sent.append(json.loads(r.post_data or "{}")) if r.url.endswith("/call") else None)
+    for name, fresh in (("Refresh", False), ("Full refresh", True)):
+        sent.clear()
+        qh.get_by_role("button", name=name, exact=True).click()
+        assert wait_js(qh, "!document.querySelector('.s2-header .s2-spinner')", 30), f"{name} didn't finish"
+        calls = [c for c in sent if c.get("name") == "query_history_data"]
+        assert calls and bool((calls[-1].get("arguments") or {}).get("fresh")) is fresh, f"{name}: {calls}"
+        assert not banner(qh), f"{name}: {banner(qh)}"
+
     for tab in ("Trends", "Advisor", "Queries"):
         qh.get_by_role("tab", name=tab).click()
         time.sleep(2.5)
