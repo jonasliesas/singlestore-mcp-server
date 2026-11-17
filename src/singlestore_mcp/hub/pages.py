@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import functools
 import time
 from html import escape
 from typing import Any
 
+from .. import brand
+
 _CSS = """
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#5b6475;--line:#d9dde5;--accent:#0b63c5;--err:#b3261e}
-@media (prefers-color-scheme:dark){:root{--bg:#16181d;--card:#1f2229;--text:#e7e9ee;--muted:#a3abba;--line:#343944;--accent:#6aa9ff;--err:#ff8a80}}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#5b6475;--line:#d9dde5;--accent:#0b63c5;--err:#b3261e;--studio:#6a0fc2}
+@media (prefers-color-scheme:dark){:root{--bg:#16181d;--card:#1f2229;--text:#e7e9ee;--muted:#a3abba;--line:#343944;--accent:#6aa9ff;--err:#ff8a80;--studio:#c9a7ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
 main{max-width:560px;margin:10vh auto 0;padding:0 16px}main.wide{max-width:1100px;margin-top:4vh}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:24px 28px;margin-bottom:16px}
 h1{font-size:21px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 8px}p{margin:8px 0;color:var(--muted)}
-.brand{font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:14px;font-weight:600}
+.brand svg{width:28px;height:28px;flex:none}.brand b{color:var(--studio)}
+.brand.big{flex-direction:column;gap:12px;margin:4px 0 20px;font-size:19px}
+.brand.big svg{width:72px;height:72px;filter:drop-shadow(0 6px 14px rgb(98 16 190 / .28))}
 .btn{display:inline-block;font:inherit;padding:8px 18px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);
 color:#fff;text-decoration:none;cursor:pointer}.btn.ghost{background:transparent;color:var(--accent)}
 .btn.small{padding:3px 10px;font-size:13px}input[type=text]{font:inherit;width:100%;padding:8px 10px;border-radius:6px;
@@ -28,25 +34,43 @@ def page(title: str, body: str, wide: bool = False, refresh_s: int | None = None
     # A meta refresh (not a script: the hub's CSP allows none) reloads the same address, e.g. while a Studio starts.
     refresh = f'<meta http-equiv="refresh" content="{int(refresh_s)}">' if refresh_s else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{refresh}'
-            f"<title>{escape(title)} · SAS SpeedyStore Studio</title><style>{_CSS}</style></head>"
+            f"<title>{escape(title)} · SAS SpeedyStore Studio</title>{_favicon()}<style>{_CSS}</style></head>"
             f'<body><main class="{"wide" if wide else ""}">{body}</main></body></html>')
 
 
-def _brand() -> str:
-    return '<div class="brand">SAS SpeedyStore Studio</div>'
+@functools.lru_cache(maxsize=1)
+def _mark() -> str:
+    """The Studio mark (the splash's logo, still). Empty if it can't be read: the pages work without it."""
+    try:
+        return brand.static_mark()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def _favicon() -> str:
+    try:
+        return brand.favicon_link()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _brand(big: bool = False) -> str:
+    """The mark and the name; ``big`` on the sign-in pages (the logo users know from the Studio's loading screen)."""
+    return f'<div class="brand{" big" if big else ""}">{_mark()}<span>SAS SpeedyStore <b>Studio</b></span></div>'
 
 
 def login(viya: str, error: str | None = None, note: str | None = None) -> str:
     msg = f'<p class="err">{escape(error)}</p>' if error else ""
     msg += f"<p>{escape(note)}</p>" if note else ""
-    return page("Sign in", f"""<div class="card">{_brand()}<h1>Sign in</h1>
+    return page("Sign in", f"""<div class="card">{_brand(big=True)}<h1>Sign in</h1>
 <p>Sign in with your SAS user and password on SAS Logon ({escape(viya)}). Studio never sees your password.</p>{msg}
 <a class="btn" href="/login/start">Sign in with SAS</a></div>""")
 
 
 def paste_code(authorize_url: str, csrf: str, error: str | None = None) -> str:
     msg = f'<p class="err">{escape(error)}</p>' if error else ""
-    return page("Sign in", f"""<div class="card">{_brand()}<h1>Sign in with SAS</h1>
+    return page("Sign in", f"""<div class="card">{_brand(big=True)}<h1>Sign in with SAS</h1>
 <ol><li><a href="{escape(authorize_url)}" target="_blank" rel="noopener noreferrer">Open SAS Logon</a> (a new tab) and sign in.</li>
 <li>SAS Logon then shows a code: copy it and paste it here.</li></ol>{msg}
 <form method="post" action="/login/code"><input type="hidden" name="csrf" value="{escape(csrf)}">
