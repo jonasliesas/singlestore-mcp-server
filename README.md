@@ -219,7 +219,8 @@ values). Claude's context still has the real names (it's told presenter mode is 
 **The Studio's own queries.** The Workspace's housekeeping (the monitors, alert checks, schema and session reads) is
 hidden from Cluster → Queries and Query History unless **Show Studio's own queries** is ticked (remembered per
 browser). They are the statements marked `/* s2-… */`, and — because the plan cache drops comments — system-view reads
-and session checks (`SELECT 1`, `NOW()`, `@@variables`, `SHOW`), which other tools send too.
+and session checks (`SELECT 1`, `NOW()`, `@@variables`, `SHOW`), which other tools send too. Every statement in the
+server version's repository database (`SSSTUDIO`, the collector's writes) counts as the Studio's own as well.
 
 ### SQL Editor
 
@@ -1097,7 +1098,7 @@ the exact `jwks_endpoint`, `jwks_username_field` and user the cluster needs.
 |---|---|
 | **Schema Explorer** `schema_explorer(database?, table?)` | Databases (with a bottomless / local icon) → tables with row counts and sizes; per table the columns, DDL (shard / sort keys), a row preview and its **Distribution** (data skew over partitions and leaves); **Check skew** for a whole database. **Ask Claude**, **Query in grid**, **Analyze…** (refresh statistics, with confirmation) and **Load file into table…** (see [Load a file into a table](#load-a-file-into-a-table)). |
 | **Pipeline Monitor** `pipeline_monitor(database?)` | Every pipeline's state, source → table, progress (files loaded / Kafka lag), latest batches and errors. Start / Stop (with confirmation), Test, error details, **Ask Claude**, auto-refresh. |
-| **Cluster Monitor** `cluster_monitor()` | Tabs **Overview** (per node SingleStore CPU against its core limit, memory and disk, beside a 15-minute CPU chart), **Health** (node and partition state, cluster events, license, problems explained), **Queries** (running now, plus every statement that ran in the last 60 s), **Memory** (per node by use, its trend, the tables and statements using it, resource pools, advice), **Disk**, **Bottomless**, **IO**, **History** (CPU, memory, disk, queue and connections over 1 h / 24 h / 7 d) and **Backups**. Refreshes every 5 s. |
+| **Cluster Monitor** `cluster_monitor(tab?)` | Tabs **Overview** (per node SingleStore CPU against its core limit, memory and disk, beside a 15-minute CPU chart), **Health** (node and partition state, cluster events, license, problems explained), **Queries** (running now, finished queries for a minute after, plus every statement that ran in the last 5 min), **Memory** (per node by use, its trend, the tables and statements using it, resource pools, advice), **Disk**, **Bottomless**, **IO**, **History** (CPU, memory, disk, queue and connections over 1 h / 24 h / 7 d) and **Backups**. Refreshes every 5 s. |
 | **Security** `security(tab?)` | Users with risk flags, effective privileges with the reason for each, "who can access …", resource pools and the workload manager queue, audit log settings. Changes (users, grants, roles, groups, pools) only in the view, each previewed and confirmed, or written to a SQL script for a DBA. See [Security](#security). |
 | **Config** `cluster_config(search?, changed_only?)` | Every engine variable per node, with the documented default; filter on changed from default / differs between nodes. See [Config](#config). |
 | **Clean up** `cleanup_work_tables()` | Finds the work tables SAS jobs leave behind (`_dm…` Data Management, `_flw…` flow, `SASTMP…` / `_tmp…` temp tables) in every non-system database: rows, size, created, created by, age, last use and dependent views. Select tables, confirm, and they're dropped one at a time, with a dry-run mode and a log. The **🧹 Clean up** button in the Schema Explorer's header. |
@@ -1291,10 +1292,13 @@ pipeline's batch history and error log.
   starts (and keeps it fresh), so opening the Cluster view doesn't wait a
   second for one; only with the sampler off does the first open measure over
   a second.
-- **Queries**: *Running now* from the process list, and *Ran in the last 60 s*
-  from the aggregators' plan caches, which also shows the many short
-  statements that finish between two refreshes (constants shown as `^` / `@`;
-  run counts are since the plan was compiled). A **Queued** badge opens the
+- **Queries**: *Running now* from the process list. A query that finishes
+  stays listed for 60 s, greyed and marked *finished N s ago* with the time it
+  was last seen running, so a query of a few seconds isn't missed between two
+  refreshes. *Ran in the last 5 min* comes from the aggregators' plan caches,
+  which also shows the many short statements that finish between two refreshes
+  (constants shown as `^` / `@`; run counts are since the plan was compiled;
+  *last run* is when it last started). A **Queued** badge opens the
   resource pools in the [Security](#security) view.
 - **Disk**: per mount total, used and free with a SingleStore / other / free
   split; nodes on one shared file system are grouped and their figures are
@@ -1427,9 +1431,11 @@ one row with count, average, p95, max, last run and users; open it to see and
 select the individual runs.
 
 **Plan cache.** The trace keeps only runs over its threshold; the plan cache
-keeps every statement's totals since its plan was compiled. Each refresh
-copies the aggregators' plans into `query_history.db` (so they survive
-eviction and restarts). Traced statements show their plan-cache totals (all
+keeps every statement's totals since its plan was compiled. The aggregators'
+plans are copied into `query_history.db` (so they survive eviction and
+restarts); **Refresh** reuses the plans and the trace state for up to a minute
+(every read of them asks all nodes), and **Full refresh** reads everything
+again. Traced statements show their plan-cache totals (all
 executions, average time, memory, spilling, blob cache), and **Plan cache
 statements** (a checkbox, off by default) adds the statements the trace never
 kept, labelled as aggregates.
