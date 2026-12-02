@@ -415,7 +415,11 @@ async function open() {
     }
   });
 
-  frame = Object.assign(document.createElement("iframe"), { sandbox: "allow-scripts allow-downloads", allow: "clipboard-write", srcdoc: html });
+  // focus-without-user-activation: the apps focus the editor / a dialog's field without a click (SQL Editor on
+  // load, tab hand-off). Edge 158+ blocks that in a frame the policy isn't delegated to and logs a
+  // "Permissions policy violation"; workspace.html passes it on to each view's frame.
+  frame = Object.assign(document.createElement("iframe"), { sandbox: "allow-scripts allow-downloads",
+    allow: "clipboard-write; focus-without-user-activation", srcdoc: html });
   // Heartbeat: a standalone workspace server shuts down once no page pings it; a failed ping starts reconnecting.
   heartbeat = setInterval(() => {
     if (conn !== "ok") return;

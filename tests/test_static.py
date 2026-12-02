@@ -206,3 +206,13 @@ def test_query_grid_never_reruns_a_result_unasked() -> None:
     src = (APPS_DIR / "query_grid.html").read_text(encoding="utf-8")
     assert src.count('S2.callTool("query_grid", ') == 1
     assert 'window.addEventListener("s2:connection-changed"' in src
+
+
+@pytest.mark.parametrize("page", ["browser_host", "workspace"])
+def test_app_frames_delegate_focus_without_user_activation(page: str) -> None:
+    """Edge 158 enforces the focus-without-user-activation permissions policy: an app's focus() without a click (the
+    SQL Editor on load, the tab hand-off) logged "Permissions policy violation" from about:srcdoc unless every frame
+    level delegates the feature. Both hosts of the app frames pass it in the iframe's allow attribute."""
+    src = (APPS_DIR / f"{page}.html").read_text(encoding="utf-8")
+    allows = re.findall(r'allow: "([^"]*)"', src)
+    assert allows and all("focus-without-user-activation" in a for a in allows), allows

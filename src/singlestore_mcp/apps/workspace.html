@@ -668,7 +668,8 @@ async function createFrame(view, handoff) {
     catch { html = (await S2.app.readServerResource({ uri: v.uri }))?.contents?.[0]?.text; }
     if (!html) throw new Error("empty page");
     const debugSameOrigin = Boolean(S2.app.getHostContext()?.s2DebugSameOrigin);
-    f.iframe = h("iframe", { title: v.title, srcdoc: html, allow: "clipboard-write",
+    // focus-without-user-activation: see browser_host.html; the view's own focus() calls need it delegated here too.
+    f.iframe = h("iframe", { title: v.title, srcdoc: html, allow: "clipboard-write; focus-without-user-activation",
       sandbox: `allow-scripts allow-downloads allow-popups${debugSameOrigin ? " allow-same-origin" : ""}` });
     f.iframe.hidden = ws.current !== view;
     mainEl.append(f.iframe);
