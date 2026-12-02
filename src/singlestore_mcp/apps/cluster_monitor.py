@@ -14,7 +14,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from mcp.types import CallToolResult, ToolAnnotations
 
@@ -209,8 +209,10 @@ def _short_host(host: str) -> str:
 # Statements that ran recently, from the aggregators' plan caches: catches the many queries that finish
 # between two refreshes and so never show up in the process list. The plan cache keeps parameterized text
 # without comments, so the Studio's own statements are recognised by what they are (history_store.is_studio_query)
-# and flagged ``own``; the app hides them unless "Show Studio's own queries" is ticked.
-_RECENT_SECONDS = 60
+# and flagged ``own`` (so are statements in the repository database, SSSTUDIO); the app hides them unless
+# "Show Studio's own queries" is ticked. Five minutes: a query of a few seconds is easily missed between two refreshes,
+# and the plan cache's LAST_EXECUTED is when it last *started*.
+_RECENT_SECONDS = 300
 _RECENT_SQL = (
     "SELECT p.NODE_ID, p.DATABASE_NAME, p.QUERY_TEXT, p.COMMITS + p.ROLLBACKS AS RUNS, p.ROLLBACKS,"
     " p.AVERAGE_EXEC_TIME, TIMESTAMPDIFF(SECOND, p.LAST_EXECUTED, NOW()) AS AGO_S"
@@ -235,7 +237,7 @@ def _recent(names: dict[int, str]) -> list[dict[str, Any]]:
             "rollbacks": int(r["ROLLBACKS"] or 0),
             "avg_ms": r["AVERAGE_EXEC_TIME"],
             "ago_s": max(0, int(r["AGO_S"] or 0)),
-            "own": history_store.is_studio_query(r["QUERY_TEXT"]),
+            "own": history_store.is_studio_query(r["QUERY_TEXT"], r["DATABASE_NAME"]),
         })
     return out
 
@@ -315,7 +317,7 @@ def collect(include_internal: bool = False) -> dict[str, Any]:
                 "resource_pool": q["RESOURCE_POOL"],
                 "queued_reason": q["REASON_FOR_QUEUEING"] or None,
                 # This server's own statements (this monitor, the alert checks, …: "/* s2-…" marker).
-                "own": history_store.is_studio_query(q["INFO"]),
+                "own": history_store.is_studio_query(q["INFO"], q["DB"]),
             }
             for q in queries
         ],
@@ -345,7 +347,7 @@ def _summary(data: dict[str, Any]) -> str:
         sql = " ".join((q["sql"] or q["command"] or "").split())
         lines.append(f"- {q['seconds']}s {q['user']}@{q['database'] or '-'} on {q['node']}: {sql[:160]}")
     recent = [r for r in data.get("recent") or [] if not r.get("own")]
-    lines.append(f"{len(recent)} statement(s) ran in the last {data.get('recent_seconds', 60)} s (from the plan cache).")
+    lines.append(f"{len(recent)} statement(s) ran in the last {data.get('recent_seconds', 60) // 60} min (from the plan cache).")
     for r in recent[:5]:
         sql = " ".join((r["sql"] or "").split())
         lines.append(f"- {r['ago_s']}s ago, avg {r['avg_ms']} ms, {r['runs']} run(s) since cached, {r['database']}: {sql[:160]}")
@@ -353,19 +355,22 @@ def _summary(data: dict[str, Any]) -> str:
 
 
 @apps.tool(resource_uri=URI, title="Cluster Monitor", annotations=READ_ONLY)
-def cluster_monitor() -> CallToolResult:
+def cluster_monitor(tab: Literal["overview", "health", "queries", "memory", "disk", "bottomless", "io", "history",
+                                  "backups"] = "overview") -> CallToolResult:
     """Open a live monitor of the SingleStore cluster.
 
     Shows every node (aggregators and leaves) with CPU, memory and disk
     usage, and the queries running right now, with auto-refresh. Use this
     when the user wants to see cluster load, resource usage or what is
-    running.
+    running. ``tab`` picks the tab it opens on ("queries": running and
+    recent queries).
 
     The result includes ``browser_url``, which opens this view full-window in
     the user's browser: post it as a clickable link right under the app.
     """
     data = collect()
-    summary = with_browser_link(_summary(data), data, "cluster_monitor", {})
+    data["tab"] = tab
+    summary = with_browser_link(_summary(data), data, "cluster_monitor", {"tab": tab} if tab != "overview" else {})
     return tool_result(summary, data)
 
 

@@ -85,6 +85,7 @@
   .cm-overview .cm-nodes { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
   @media (max-width: 1000px) { .cm-overview { grid-template-columns: minmax(0, 1fr); } }
   .cm-q-wrap.recent { max-height: 420px; }
+  .cm-q tr.finished td { color: var(--s2-text-3); }
   .cm-q td.ago, .cm-q td.ms { white-space: nowrap; }
   /* Disk / Bottomless / IO tabs */
   .cm-stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--s2-bg-3); margin-top: 8px; gap: 1px; }
@@ -159,6 +160,11 @@ const state = {
 };
 
 const qkey = (q) => `${q.node_id}:${q.id}`;
+// A query that finished stays under "Running now" this long, marked "finished Ns ago": with a 5 s refresh a query of a
+// few seconds would otherwise be seen once, or not at all. Keyed by connection and text (a connection runs many).
+const FINISHED_KEEP_MS = 60000;
+const fkey = (q) => `${qkey(q)}:${q.sql ?? ""}`;
+const finished = new Map();   // fkey -> {q, at}: last seen running, then gone
 const level = (pct) => (pct >= 90 ? "crit" : pct >= 70 ? "warn" : "");
 
 function shortNames(nodes) {
@@ -432,24 +438,26 @@ function nodeCard(n, name, index) {
       : meter("Disk", "–", 0, "No disk data"));
 }
 
-function queriesTable(qs, names) {
-  if (!qs.length) {
+function queriesTable(qs, names, done = []) {
+  if (!qs.length && !done.length) {
     return h("div", { class: "s2-empty" }, "No queries running right now",
       h("div", { class: "s2-small s2-faint" }, `${state.data.idle_connections} idle connection${state.data.idle_connections === 1 ? "" : "s"}`));
   }
   const cols = ["Node", "Conn", "User", "Database", "Time", "State", "Query"];
   const body = h("tbody");
-  for (const q of qs) {
-    const k = qkey(q);
+  for (const q of [...qs, ...done]) {
+    const k = q.finished_s != null ? `done:${fkey(q)}` : qkey(q);
     const open = state.open.has(k);
     const timeClass = q.seconds >= 600 ? "verylong" : q.seconds >= 60 ? "long" : "";
-    body.append(h("tr", { class: open ? "open" : "", onclick: () => { open ? state.open.delete(k) : state.open.add(k); render(); } },
+    body.append(h("tr", { class: `${open ? "open" : ""}${q.finished_s != null ? " finished" : ""}`, onclick: () => { open ? state.open.delete(k) : state.open.add(k); render(); } },
       h("td", { title: q.node }, names[q.node_id] ?? q.node),
       h("td", { class: "num" }, q.id),
       h("td", {}, q.user),
       h("td", { class: q.database ? "" : "null" }, q.database ?? "–"),
-      h("td", { class: `num ${timeClass}` }, fmt.duration(q.seconds)),
-      h("td", {}, q.state || q.command),
+      h("td", { class: `num ${timeClass}`, title: q.finished_s != null ? "Last seen running at this time: it ran at least this long" : "" },
+        q.finished_s != null ? `≥ ${fmt.duration(q.seconds)}` : fmt.duration(q.seconds)),
+      h("td", { title: q.finished_s != null ? "No longer in the process list: it finished (or was killed) since the last refresh" : "" },
+        q.finished_s != null ? `finished ${q.finished_s ? `${q.finished_s}s ago` : "now"}` : (q.state || q.command)),
       h("td", { class: "sql", title: open ? "" : (q.sql ?? "") }, q.sql ?? `(${q.command})`)));
     if (open) {
       body.append(h("tr", { class: "cm-q-detail" }, h("td", { colspan: String(cols.length) },
@@ -468,19 +476,22 @@ function queriesTable(qs, names) {
 
 // Statements the aggregators ran in the last minute (plan cache): the many short queries that finish
 // between two refreshes and so never appear under "Running now".
+function recentSpan(d) {
+  const secs = d?.recent_seconds ?? 60;
+  return secs % 60 ? `${secs} s` : `${secs / 60} min`;
+}
 function recentTable(rs, names) {
-  const secs = state.data.recent_seconds ?? 60;
-  if (!rs.length) return h("div", { class: "s2-empty" }, `No user statements ran in the last ${secs} s`);
+  if (!rs.length) return h("div", { class: "s2-empty" }, `No user statements ran in the last ${recentSpan(state.data)}`);
   const body = h("tbody");
   for (const r of rs) {
     const k = `recent:${r.node_id}:${r.database}:${r.sql}`;
     const open = state.open.has(k);
     body.append(h("tr", { class: open ? "open" : "", onclick: () => { open ? state.open.delete(k) : state.open.add(k); render(); } },
-      h("td", { class: "num ago" }, r.ago_s ? `${r.ago_s}s ago` : "now"),
+      h("td", { class: "num ago", title: "When it last started (the plan cache's LAST_EXECUTED)" }, r.ago_s ? agoText(r.ago_s) : "now"),
       h("td", { title: r.node }, names[r.node_id] ?? r.node),
       h("td", {}, r.database),
       h("td", { class: "num ms" }, r.avg_ms != null ? `${fmt.number(r.avg_ms)} ms` : "–"),
-      h("td", { class: "num", title: "Runs since this plan was compiled, not only in the last minute" }, fmt.number(r.runs)),
+      h("td", { class: "num", title: "Runs since this plan was compiled, not only in this window" }, fmt.number(r.runs)),
       h("td", { class: "sql", title: open ? "" : r.sql }, r.sql)));
     if (open) {
       body.append(h("tr", { class: "cm-q-detail" }, h("td", { colspan: "6" },
@@ -1277,29 +1288,42 @@ function tabs(d) {
     tab("io", "IO"),
     tab("history", "History"),
     tab("backups", "Backups"),
-    recent ? h("span", { class: "s2-faint s2-small", style: { alignSelf: "center", marginLeft: "6px" }, title: "Statements in the aggregators' plan caches that ran in the last minute (Queries tab)" }, `${recent} ran in the last ${d.recent_seconds ?? 60} s`) : null);
+    recent ? h("span", { class: "s2-faint s2-small", style: { alignSelf: "center", marginLeft: "6px" }, title: "Statements in the aggregators' plan caches that ran recently (Queries tab)" }, `${recent} ran in the last ${recentSpan(d)}`) : null);
 }
 
 function queriesTab(d, names) {
   return [
     h("div", { class: "cm-section", style: { marginTop: 0 } },
       h("h2", {}, `Running now (${d.queries.length})`),
+      (d.finished ?? []).length ? h("span", { class: "s2-faint s2-small", title: `Finished queries stay listed for ${FINISHED_KEEP_MS / 1000} s` }, `+ ${d.finished.length} finished`) : null,
       h("span", { class: "s2-faint s2-small" }, `${d.idle_connections} idle connection${d.idle_connections === 1 ? "" : "s"} · refreshed every ${REFRESH_MS / 1000}s`),
       h("span", { class: "s2-spacer" }),
       ownToggle(d),
       h("label", { class: "cm-auto s2-small s2-muted", title: "Also show the work leaves do on behalf of user queries (user 'distributed')" },
         h("input", { type: "checkbox", checked: state.includeInternal, onchange: (e) => { state.includeInternal = e.target.checked; refresh(); } }),
         "Include internal leaf activity")),
-    queriesTable(d.queries, names),
+    queriesTable(d.queries, names, d.finished ?? []),
     h("div", { class: "cm-section" },
-      h("h2", {}, `Ran in the last ${d.recent_seconds ?? 60} s (${(d.recent ?? []).length})`),
-      h("span", { class: "s2-faint s2-small" }, `From the aggregators' plan caches: also the short statements that finish between two refreshes.${state.showOwn ? "" : " The Studio's own reads are left out."}`)),
+      h("h2", {}, `Ran in the last ${recentSpan(d)} (${(d.recent ?? []).length})`),
+      h("span", { class: "s2-faint s2-small" }, `From the aggregators' plan caches: also the short statements that finish between two refreshes.${state.showOwn ? "" : " The Studio's own statements (its reads, the SSSTUDIO repository) are left out."}`)),
     recentTable(d.recent ?? [], names),
   ];
 }
 
+function trackFinished(prev, now) {
+  const t = Date.now();
+  const running = new Set(now.map(fkey));
+  for (const q of prev ?? []) {
+    if (!running.has(fkey(q)) && !finished.has(fkey(q)) && (q.sql || q.command === "Query")) finished.set(fkey(q), { q, at: t });
+  }
+  for (const [k, f] of finished) if (running.has(k) || t - f.at > FINISHED_KEEP_MS) finished.delete(k);
+  // Lasted at least as long as last seen; the server's TIME is whole seconds.
+  return [...finished.values()].map((f) => ({ ...f.q, finished_s: Math.max(0, Math.round((t - f.at) / 1000)) }));
+}
+
 function accept(data) {
-  data.all = { queries: data.queries, recent: data.recent ?? [] };
+  const done = trackFinished(state.data?.all?.queries, data.queries);
+  data.all = { queries: data.queries, recent: data.recent ?? [], finished: done };
   applyOwn(data);
   state.data = data;
   state.error = null;
@@ -1311,6 +1335,7 @@ function accept(data) {
 
 function applyOwn(data) {
   data.queries = state.showOwn ? data.all.queries : data.all.queries.filter((q) => !q.own);
+  data.finished = (state.showOwn ? data.all.finished : data.all.finished.filter((q) => !q.own)) ?? [];
   data.recent = state.showOwn ? data.all.recent : data.all.recent.filter((r) => !r.own);
   data.ownHidden = state.showOwn ? 0 : data.all.queries.length - data.queries.length + data.all.recent.length - data.recent.length;
 }
@@ -1366,7 +1391,11 @@ S2.onDisplayModeChange = () => { if (state.data) render(); };
 await S2.connect({
   name: "singlestore-cluster-monitor",
   onToolResult(result) {
-    try { accept(S2.resultData(result)); } catch (e) { state.error = e; }
+    try {
+      const d = S2.resultData(result);
+      if (d.tab && !state.data) state.tab = d.tab;   // the tab the link / tool call asked for, on the first result only
+      accept(d);
+    } catch (e) { state.error = e; }
     render();
     refresh(); // the opening result carries no CPU history; fetch it right away
     if (state.auto && !state.timer) setAuto(true);

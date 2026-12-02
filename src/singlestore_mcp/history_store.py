@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import statistics
@@ -339,8 +340,16 @@ _SESSION_CHECK = re.compile(
 _TABLE_REFS = re.compile(r"\b(?:from|join)\s+(`?[\w$]+`?(?:\s*\.\s*`?[\w$]+`?)?)", re.I)
 
 
-def is_studio_query(sql: str | None) -> bool:
-    """True for the Studio's own housekeeping statements (see above)."""
+# The server version's repository database (the collector writes its samples there all the time). Statements in it
+# are the Studio's own too, also when another Studio (the server's collector) sent them.
+REPOSITORY_DB = os.environ.get("STUDIO_REPOSITORY_DB") or "SSSTUDIO"
+
+
+def is_studio_query(sql: str | None, database: str | None = None) -> bool:
+    """True for the Studio's own housekeeping statements (see above), and for any statement in the repository
+    database when ``database`` is given."""
+    if database and database.lower() == REPOSITORY_DB.lower():
+        return True
     if not sql:
         return False
     if _OWN_MARKER.search(sql) or _SESSION_CHECK.match(sql):

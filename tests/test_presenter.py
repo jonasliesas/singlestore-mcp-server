@@ -51,3 +51,12 @@ def test_labels_are_neutral_and_stable(labels) -> None:
 ])
 def test_is_studio_query(sql: str | None, own: bool) -> None:
     assert history_store.is_studio_query(sql) is own
+
+
+def test_repository_database_is_the_studios_own() -> None:
+    """The server version's collector writes to SSSTUDIO all the time: the Queries tab counts those as Studio's own."""
+    sql = "INSERT INTO `metrics` (`source`, `node_id`, `t`) VALUES (@, @, @)"
+    assert history_store.is_studio_query(sql, "SSSTUDIO")
+    assert history_store.is_studio_query(sql, "ssstudio")
+    assert not history_store.is_studio_query(sql, "SASDP")
+    assert not history_store.is_studio_query(sql)

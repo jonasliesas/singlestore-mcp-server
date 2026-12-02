@@ -139,7 +139,7 @@ def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int
         "sql_truncated": (r["sql_len"] or 0) > _LIST_SQL_CHARS,
         "shape": history_store.shape_of(r["sql_head"]),
         "origin": history_store.origin(r["sql_head"]),
-        "own": history_store.is_studio_query(r["sql_head"]),
+        "own": history_store.is_studio_query(r["sql_head"], r["db"] or None),
         # Runs of the same statement (other literal values) in the same database share this key.
         "stmt": history_store.statement_key(r["sql_head"], r["db"] or None),
         "tables": history_store.table_names(r["sql_head"], r["db"] or None),
@@ -305,7 +305,7 @@ def _merge_plans(events: list[dict[str, Any]], live: list[dict[str, Any]] | None
                 "key": f"plan:{p['stmt']}", "stmt": p["stmt"], "database": p.get("database"),
                 "sql": " ".join((p.get("text") or "").split())[:_LIST_SQL_CHARS],
                 "sql_truncated": (p.get("text_len") or 0) > _LIST_SQL_CHARS, "origin": p.get("origin"),
-                "own": history_store.is_studio_query(p.get("text")),
+                "own": history_store.is_studio_query(p.get("text"), p.get("database")),
                 "tables": p.get("tables") or [], "plan_keys": [], "nodes": [], "live": False,
                 "runs": 0, "failed": 0, "rows": 0, "exec_ms": 0.0, "cpu_ms": 0.0, "blob_wait_ms": 0.0, "queued_ms": 0.0,
                 "avg_max_mem": 0.0, "avg_spill": 0.0, "avg_blob_miss": 0.0, "first_load": None, "last_executed": None,

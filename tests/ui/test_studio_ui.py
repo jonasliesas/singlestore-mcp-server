@@ -116,6 +116,27 @@ def test_cluster_queries_hide_own(ui, app_url) -> None:
     assert wait_js(cm, "!document.body.innerText.includes('s2-cluster-monitor')", 20)
 
 
+
+def test_cluster_queries_finished_stay_listed(ui, app_url, mcp: McpSession) -> None:
+    """A query that finishes between two refreshes stays under "Running now", marked "finished … ago" (it used to vanish
+    after one refresh, or never show); the link opens the tab it names; the recent window is five minutes."""
+    import threading
+
+    page, errors = ui
+    page.goto(app_url("cluster_monitor", {"tab": "queries"}), wait_until="domcontentloaded")
+    cm = find_frame(page, re.compile(r"Cluster Monitor"), 40)
+    assert wait_js(cm, "/Running now/.test(document.body.innerText)", 30), "the link should open the Queries tab"
+    assert "Ran in the last 5 min" in text(cm)
+    marker = f"cm_finished_{int(time.time())}"
+    done = threading.Event()
+    threading.Thread(target=lambda: (mcp.call("run_sql", {"sql": f"SELECT SLEEP(7) AS {marker}", "database": DB}), done.set()),
+                     daemon=True).start()
+    row = f"[...document.querySelectorAll('.cm-q tbody tr')].find((r) => r.innerText.includes('{marker}'))"
+    assert wait_js(cm, f"!!{row}", 20), text(cm)[-600:]
+    assert done.wait(30)
+    assert wait_js(cm, f"{row}?.classList.contains('finished') && /finished/.test({row}.innerText)", 20), text(cm)[-600:]
+    assert not errors.items, errors.items
+
 @pytest.mark.sas
 def test_where_it_runs_sas(ui, app_url, sas: McpSession) -> None:
     """PROC SQL runs in SAS Compute, FedSQL in CAS in CAS; the Run button, the running status and the result say so,
