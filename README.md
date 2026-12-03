@@ -2471,7 +2471,8 @@ environment in `~/.singlestore-mcp`.
 - **Several windows:** clicking the shortcut again while it runs opens
   another window on the same server (fast; notebooks and kernels are shared).
 - **Stopping:** close the windows. The server stops by itself 5 minutes after
-  the last window closes, along with any notebook kernels.
+  the last window closes, along with any notebook kernels. Time the computer
+  sleeps doesn't count, so an open window carries on after a sleep.
 - **Updating:** run `git pull` and `uv sync` in the project folder. The next
   click on the shortcut notices the new code and restarts the server (this
   also restarts notebook kernels).

@@ -250,6 +250,44 @@ def test_a_route_that_goes_and_comes_back_checks_the_services_at_once(net, monke
     assert q(pool) == [{"v": "1"}]
 
 
+def test_a_network_event_makes_the_probes_frequent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Long down (VPN off for hours): a probe every 30 s. After the VPN's route is back: every few seconds again."""
+    runs: list[int] = []
+    monkeypatch.setitem(netguard._probes, "x", lambda: runs.append(1))
+
+    def probed() -> bool:
+        started = netguard.probe("x")
+        deadline = time.monotonic() + 5
+        while netguard._probing.get("x", 0) < 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.15)  # past PROBE_EVERY_S
+        return started
+
+    netguard.failure("x", "gone")
+    netguard._health["x"]["since"] = time.time() - 3600
+    assert probed()
+    assert not probed()  # 30 s apart
+    netguard.bump("route")
+    assert probed() and probed()
+
+
+def test_the_standalone_server_stays_up_over_a_sleep() -> None:
+    from singlestore_mcp.workspace_app import IDLE_SHUTDOWN_SECONDS, _IdleTimer
+
+    timer, t = _IdleTimer(1000.0), 1000.0
+    last = 1000.0
+    for _ in range(20):
+        t += 1
+        timer.idle(t, last)
+    t += 8 * 3600  # the laptop was closed overnight
+    assert timer.idle(t, last) == 0, "a sleep isn't idle time: the open page must get to ping"
+    for _ in range(IDLE_SHUTDOWN_SECONDS - 1):
+        t += 1
+        assert timer.idle(t, last) < IDLE_SHUTDOWN_SECONDS
+    assert timer.idle(t + 1, last) >= IDLE_SHUTDOWN_SECONDS, "no window left: it still stops"
+    assert timer.idle(t + 2, t) == 2  # a request counts from when it came
+
+
 def test_the_watcher_notices_a_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
     netguard.on_event(seen.append)

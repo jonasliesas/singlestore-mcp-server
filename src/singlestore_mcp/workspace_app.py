@@ -6,7 +6,7 @@ Starts the app server (the same in-process "browser view" the MCP server
 uses for "Open in browser") on 127.0.0.1 and opens the workspace in an Edge
 app window (or the default browser with --browser). A second launch reuses
 the running server and just opens another window. The server shuts down a
-few minutes after the last window closes (open pages ping it every 30 s).
+few minutes after the last window closes (open pages ping it every 30 s; time asleep doesn't count).
 
 Its address (port and token) is kept in ``workspace.json`` and reused by the
 next start, so a window left open while the server was replaced (newer code)
@@ -37,6 +37,7 @@ from .paths import data_dir
 
 DEFAULT_PORT = 8790
 IDLE_SHUTDOWN_SECONDS = 300
+SLEEP_GAP_SECONDS = 10  # the 1 s loop came back this much later: the computer slept
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -145,6 +146,21 @@ def _free_port(preferred: int) -> int:
             except OSError:
                 continue
     raise OSError("No free port")
+
+
+class _IdleTimer:
+    """Seconds without a request, not counting time the computer slept. Open pages can't ping during a sleep, so by
+    the wall clock every sleep over five minutes looked like "all windows closed" and the server stopped on resume,
+    before its page could ping it. After a sleep the count starts again."""
+
+    def __init__(self, now: float) -> None:
+        self._start = self._last = now
+
+    def idle(self, now: float, last_activity: float) -> float:
+        if now - self._last > SLEEP_GAP_SECONDS:
+            self._start = now
+        self._last = now
+        return now - max(self._start, last_activity)
 
 
 def _warm_database() -> None:
@@ -259,8 +275,9 @@ def main() -> None:
     if opts.no_open:
         print(_workspace_url(state, args), flush=True)
 
+    timer = _IdleTimer(time.time())
     try:
-        while time.time() - view.last_activity < IDLE_SHUTDOWN_SECONDS and not view.shutdown_requested:
+        while timer.idle(time.time(), view.last_activity) < IDLE_SHUTDOWN_SECONDS and not view.shutdown_requested:
             time.sleep(1)
     finally:
         # The file stays (its port and token are reused by the next start); only the pid goes.

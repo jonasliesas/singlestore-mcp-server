@@ -161,6 +161,7 @@ _events: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
 _tracked: weakref.WeakKeyDictionary[Any, tuple[str, tuple[str, tuple[Any, ...], int] | None]] = weakref.WeakKeyDictionary()
 _listeners: list[Callable[[str], None]] = []
 _watcher: threading.Thread | None = None
+_network_event = 0.0  # time.time() of the last resume / route change
 
 
 def epoch() -> int:
@@ -170,9 +171,11 @@ def epoch() -> int:
 
 
 def bump(reason: str) -> int:
-    global _epoch
+    global _epoch, _network_event
     with _lock:
         _epoch += 1
+        if reason in ("resume", "route"):
+            _network_event = time.time()
         _events.append({"at": time.time(), "event": reason, "epoch": _epoch})
         listeners = list(_listeners)
     for fn in listeners:
@@ -359,9 +362,10 @@ def probe(service: str, force: bool = False) -> bool:
         last = _probing.get(service)
         now = time.monotonic()
         # Every few seconds for the first two minutes of an outage, then every 30 s (a forced probe – the page came
-        # back online or was shown again – goes at once).
+        # back online or was shown again – goes at once). A resume or route change starts the two minutes again: a VPN
+        # often has its route some seconds before traffic flows, so the probe at the event itself fails.
         h = _health.get(service) or {}
-        long_down = h.get("state") == "down" and time.time() - float(h.get("since") or time.time()) > 120
+        long_down = h.get("state") == "down" and time.time() - max(float(h.get("since") or time.time()), _network_event) > 120
         every = max(PROBE_EVERY_S, 30.0) if long_down else PROBE_EVERY_S
         if last is not None and (last < 0 or (not force and now - last < every)):
             return False
@@ -401,7 +405,9 @@ def snapshot() -> dict[str, Any]:
 
 
 def reset_for_tests() -> None:
+    global _network_event
     with _lock:
+        _network_event = 0.0
         _health.clear()
         _probing.clear()
         _peers.clear()
