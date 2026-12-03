@@ -92,6 +92,14 @@ let waiters = [];          // resolve(true) when back, resolve(false) when ended
 let wake = null;           // cuts the current wait between probes short
 let heartbeat = null;
 
+// A standalone server stops a few minutes after its last window closed. This page says that it is open (with its
+// pings) and when it closes; silence alone doesn't count, as the browser freezes windows left in the background.
+// Behind the Studio hub the hub decides.
+let pageId = crypto.randomUUID();
+const withPage = (path) => (window.S2_SERVER ? path : `${path}?page=${pageId}`);
+const ping = () => fetch(withPage("ping"), { cache: "no-store" });
+window.addEventListener("pagehide", () => { if (!window.S2_SERVER) navigator.sendBeacon(withPage("bye")); });
+
 class SessionEnded extends Error {}
 // Behind the Studio hub: the user's Studio crashed or hung and is being started again. Wait for it as for a
 // restart (reconnecting), never "Session ended". Outside the hub no answer carries this header.
@@ -109,7 +117,7 @@ async function reconnectLoop() {
   const delays = [250, 500, 1000, 2000, 3000, 5000];
   for (let i = 0; conn === "reconnecting"; i++) {
     let res = null;
-    try { res = await fetch("ping", { cache: "no-store" }); } catch { /* still down */ }
+    try { res = await ping(); } catch { /* still down */ }
     if (res?.ok) return back();
     if (res && !restarting(res)) return end("refused");
     // Probe first, then check the clock: after a laptop sleep the time jumps, but the server may be up.
@@ -148,18 +156,18 @@ async function back() {
 function checkNow() {
   if (conn === "reconnecting") wake?.();
   else if (conn === "ok" && frame && !document.hidden) {
-    fetch("ping", { cache: "no-store" }).then((r) => { if (!r.ok) confirmSession(); }).catch(lost);
+    ping().then((r) => { if (!r.ok) confirmSession(); }).catch(lost);
   }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkNow(); });
 window.addEventListener("online", checkNow);
-window.addEventListener("pageshow", (e) => { if (e.persisted) checkNow(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) { pageId = crypto.randomUUID(); checkNow(); } });
 
 // A 403/404: the token was refused (reset, or another server owns this port now) - or just a missing
 // resource. The ping tells which.
 async function confirmSession() {
   let res = null;
-  try { res = await fetch("ping", { cache: "no-store" }); } catch { lost(); return conn !== "ended"; }
+  try { res = await ping(); } catch { lost(); return conn !== "ended"; }
   if (res.ok) return true;
   if (restarting(res)) { lost(); return true; }
   end("refused");
@@ -279,7 +287,7 @@ function end(why) {
       ? "This link isn't valid any more: browser links were reset, or another SingleStore MCP server now uses this address."
       : "The SingleStore MCP server that served this page isn't running any more (Claude was closed or the server stopped)."),
     el("p", {}, onServer ? "Start it again (you may be asked to sign in)."
-      : "Reopen the app from Claude (ask for the app or its browser link again) or with the SingleStore Workspace desktop shortcut."),
+      : "Reopen the app from Claude (ask for the app or its browser link again) or with the SingleStore Workspace desktop shortcut. This page carries on by itself when the server is back."),
     el("button", { onclick: () => location.reload() }, onServer ? "Start Studio again" : "Try again"),
     drafts.length ? el("div", { class: "drafts" },
       el("strong", {}, `Unsaved editor text (${drafts.length}) is kept in this browser tab.`),
@@ -288,6 +296,19 @@ function end(why) {
         el("code", {}, `${(d.args.sql || "").split("\n")[0].slice(0, 60) || "(empty)"}…`),
         el("button", { onclick: (e) => navigator.clipboard?.writeText(d.args.sql || "").then(() => { e.target.textContent = "Copied"; }) }, "Copy")))) : null);
   connEl.after(box);
+  if (why === "gone" && !onServer) reloadWhenBack();
+}
+
+// The server went away, but the next one (the desktop shortcut, Claude) usually has the same address: carry on by
+// itself then. A refusal means the link isn't valid any more, so stop asking.
+async function reloadWhenBack() {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    let res = null;
+    try { res = await ping(); } catch { continue; }
+    if (res.ok) location.reload();
+    return;
+  }
 }
 
 function el(tag, props, ...children) {
@@ -318,7 +339,7 @@ let opening = null;  // the app's opening tool call, sent while its page loads
 async function open() {
   // Session settings and the tool's metadata at the same time; the opening call (often a cluster round trip, the
   // slowest step) goes out now too instead of after the app's page has loaded and connected.
-  const sessionReq = get("session");
+  const sessionReq = get(withPage("session"));
   const toolReq = get(`tool?name=${encodeURIComponent(toolName)}`);
   try {
     const s = await (await sessionReq).json();
@@ -398,7 +419,7 @@ async function open() {
   // Heartbeat: a standalone workspace server shuts down once no page pings it; a failed ping starts reconnecting.
   heartbeat = setInterval(() => {
     if (conn !== "ok") return;
-    fetch("ping", { cache: "no-store" }).then((r) => { if (!r.ok) confirmSession(); }).catch(lost);
+    ping().then((r) => { if (!r.ok) confirmSession(); }).catch(lost);
   }, 30000);
   status.replaceWith(frame);
   darkQuery.addEventListener("change", () =>

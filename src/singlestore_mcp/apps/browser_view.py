@@ -112,12 +112,29 @@ class BrowserView:
         self._kept = False  # the address came from the store: wait for a predecessor to release the port
         self._kept_changed = False
         self.last_activity = time.time()  # any request; open pages ping every 30 s
+        # Windows that are open: page id -> when it was last heard. A page leaves the list when it says "bye" (closed,
+        # reloaded), not by being silent: the browser freezes windows left in the background, and those can't ping.
+        self._pages: dict[str, float] = {}
+        self._closed: set[str] = set()     # said bye: a ping still on its way doesn't open it again
         self.allow_shutdown = False        # standalone workspace: /shutdown stops it
         self.shutdown_requested = False
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._tools: dict[str, dict[str, Any]] = {}
         self._repeatable: list[str] = []
+
+    def _page_seen(self, page: str) -> None:
+        if page and len(page) <= 64 and page not in self._closed:
+            self._pages[page] = time.time()
+
+    def _page_closed(self, page: str) -> None:
+        if self._pages.pop(page, None) is not None:
+            self._closed.add(page)
+
+    def open_pages(self, max_silence: float) -> int:
+        """Windows not closed yet, without those silent for longer than ``max_silence`` s (the browser crashed)."""
+        now = time.time()
+        return sum(now - seen < max_silence for seen in list(self._pages.values()))
 
     # ------------------------------------------------------------ address
     def _resolve(self) -> None:
@@ -293,6 +310,8 @@ class BrowserView:
                 if not ok:
                     return self._send(404, b"Not found", "text/plain")
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                if route in ("ping", "session"):
+                    view._page_seen(query.get("page", [""])[0])
                 if route == "":
                     page = splash.expand(_HOST_PAGE.read_text(encoding="utf-8"))
                     if view._public_base is not None:  # server mode: the hub's account page (sign out) next to it
@@ -325,8 +344,11 @@ class BrowserView:
                 # Read the body before answering, even a refusal: on Windows, closing a socket with unread data
                 # resets the connection, and the client sees an abort instead of the 403.
                 raw = self.rfile.read(length) if length else b""
-                if not ok or (route != "call" and extra is None) or self.headers.get("Origin") not in self._origins():
+                if not ok or (route not in ("call", "bye") and extra is None) or self.headers.get("Origin") not in self._origins():
                     return self._send(403, b"Forbidden", "text/plain")
+                if route == "bye":  # the page's last word (sendBeacon)
+                    view._page_closed(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", [""])[0])
+                    return self._json(200, {"ok": True})
                 if extra is not None:  # server mode: the hub's own calls (e.g. a fresh SAS Viya sign-in)
                     try:
                         return self._json(200, extra(json.loads(raw or b"{}")))

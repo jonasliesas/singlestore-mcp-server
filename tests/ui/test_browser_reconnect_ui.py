@@ -6,6 +6,9 @@ that couldn't be autosaved is kept in the tab and saved once a server answers on
 from __future__ import annotations
 
 import json
+import socket
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -104,11 +107,11 @@ def test_unsent_editor_text_is_kept_and_saved_after_reconnect(ui, test_home, sql
     (tab_id, item), = kept.items()
     assert marker in item["args"]["sql"]
 
-    # A server on the same address again (the slot is free once the old client is gone): Try again saves it.
+    # A server on the same address again (the slot is free once the old client is gone): the page reloads by itself
+    # (as "Try again" does) and saves it.
     s2 = McpSession(env, read_timeout=120)
     try:
         assert s2.ok("browser_link", {"tool": "sql_editor", "arguments": {}})["url"] == url
-        page.get_by_role("button", name="Try again").click()
         _, secs = s2.wait_until("sql_editor_state", {"tab_id": tab_id},
                                 lambda d: marker in ((d.get("draft") or {}).get("sql") or ""), timeout=45, every=0.5)
         assert secs is not None, "the kept editor text wasn't saved after reconnecting"
@@ -160,4 +163,57 @@ def test_reset_browser_links_moves_this_tab_and_ends_the_others(ui, browser, tes
     finally:
         other.close()
         s.close()
+    errors.drain()
+
+
+def _standalone(env: dict[str, str], idle: int, port: int) -> tuple[subprocess.Popen[str], str]:
+    """The desktop shortcut's server (no window opened) with a short idle limit, and its link."""
+    code = ("import sys; from singlestore_mcp import workspace_app as w; "
+            f"w.IDLE_SHUTDOWN_SECONDS = {idle}; sys.argv = ['x', '--no-open', '--port', '{port}']; w.main()")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    url = proc.stdout.readline().strip()  # type: ignore[union-attr]
+    assert url.startswith("http://127.0.0.1:"), url
+    return proc, url
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_a_frozen_window_keeps_the_standalone_server(ui, test_home, sql_dir) -> None:
+    """Edge freezes a window left in the background: it can't ping, but it is still open. The server stays; it
+    stops once the window is closed. A window whose server did stop carries on when one is started again."""
+    page, errors = ui
+    env, port = _env(test_home, sql_dir), _free_port()
+    idle = 8
+    proc, url = _standalone(env, idle, port)
+    try:
+        page.goto(url + "&reconnect=3", wait_until="domcontentloaded")
+        app_frame(page, 30)
+        page.wait_for_timeout(2000)
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Debugger.enable")  # (Page.setWebLifecycleState doesn't freeze a page Playwright keeps visible)
+        cdp.send("Debugger.pause")
+        time.sleep(idle + 12)
+        assert proc.poll() is None, "the server stopped while a window was open (frozen)"
+        cdp.send("Debugger.disable")
+        assert wait_js(page, "document.documentElement.dataset.conn === 'ok' && !!document.querySelector('iframe')", 10)
+
+        proc.kill()
+        proc.wait(10)
+        page.evaluate("dispatchEvent(new Event('online'))")
+        _ended(page, 30)
+        proc, again = _standalone(env, idle, port)
+        assert again == url
+        assert wait_js(page, "document.documentElement.dataset.conn === 'ok' && !!document.querySelector('iframe')", 30), \
+            "the ended window didn't carry on with the new server"
+        page.wait_for_timeout(2000)
+
+        page.goto("about:blank")  # closed
+        proc.wait(idle + 20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
     errors.drain()

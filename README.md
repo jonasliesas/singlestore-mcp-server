@@ -2158,8 +2158,9 @@ twice: the app says it may or may not have run.
 
 If the server doesn't come back within 60 s (`SINGLESTORE_MCP_BROWSER_RECONNECT`),
 or the token is refused, the tab shows **Session ended** instead of the app
-(all polling stops) — reopen the app from Claude or the desktop shortcut, or
-press **Try again** once a server runs again. SQL Editor text that couldn't be
+(all polling stops) — reopen the app from Claude or the desktop shortcut. If
+the server was only gone, the page carries on by itself within a few seconds
+of one running on the same address again (or press **Try again**). SQL Editor text that couldn't be
 autosaved meanwhile is kept in that browser tab, can be copied from the
 *Session ended* page, and is saved to its editor tab as soon as the page
 reaches a server again. Database errors (VPN down, cluster unreachable) are
@@ -2472,7 +2473,9 @@ environment in `~/.singlestore-mcp`.
   another window on the same server (fast; notebooks and kernels are shared).
 - **Stopping:** close the windows. The server stops by itself 5 minutes after
   the last window closes, along with any notebook kernels. Time the computer
-  sleeps doesn't count, so an open window carries on after a sleep.
+  sleeps doesn't count, so an open window carries on after a sleep. A window
+  left in the background, which Edge may freeze, also counts as open (for up
+  to 12 hours without a sign of life).
 - **Updating:** run `git pull` and `uv sync` in the project folder. The next
   click on the shortcut notices the new code and restarts the server (this
   also restarts notebook kernels).

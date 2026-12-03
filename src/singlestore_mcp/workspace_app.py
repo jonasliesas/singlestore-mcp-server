@@ -6,7 +6,8 @@ Starts the app server (the same in-process "browser view" the MCP server
 uses for "Open in browser") on 127.0.0.1 and opens the workspace in an Edge
 app window (or the default browser with --browser). A second launch reuses
 the running server and just opens another window. The server shuts down a
-few minutes after the last window closes (open pages ping it every 30 s; time asleep doesn't count).
+few minutes after the last window closes (each page says so when it closes; one that is only silent, because
+the browser froze it in the background, keeps the server for up to 12 hours). Time asleep doesn't count.
 
 Its address (port and token) is kept in ``workspace.json`` and reused by the
 next start, so a window left open while the server was replaced (newer code)
@@ -37,6 +38,7 @@ from .paths import data_dir
 
 DEFAULT_PORT = 8790
 IDLE_SHUTDOWN_SECONDS = 300
+SILENT_PAGE_SECONDS = 12 * 3600  # an open window not heard for this long: the browser is gone without saying so
 SLEEP_GAP_SECONDS = 10  # the 1 s loop came back this much later: the computer slept
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -277,7 +279,11 @@ def main() -> None:
 
     timer = _IdleTimer(time.time())
     try:
-        while timer.idle(time.time(), view.last_activity) < IDLE_SHUTDOWN_SECONDS and not view.shutdown_requested:
+        while not view.shutdown_requested:
+            # (the timer is asked every time: it notices sleeps by its own gaps)
+            idle = timer.idle(time.time(), view.last_activity) >= IDLE_SHUTDOWN_SECONDS
+            if idle and not view.open_pages(SILENT_PAGE_SECONDS):
+                break
             time.sleep(1)
     finally:
         # The file stays (its port and token are reused by the next start); only the pid goes.
