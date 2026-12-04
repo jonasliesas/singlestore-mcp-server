@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -35,6 +36,8 @@ from pathlib import Path
 
 from . import fileio
 from .paths import data_dir
+
+log = logging.getLogger("singlestore_mcp.desktop")
 
 DEFAULT_PORT = 8790
 IDLE_SHUTDOWN_SECONDS = 300
@@ -150,6 +153,32 @@ def _free_port(preferred: int) -> int:
     raise OSError("No free port")
 
 
+def _start_log() -> None:
+    """``logs/desktop-studio.log`` in the data folder (3 x 1 MB): start and stop, sleeps, windows, the network's ups and
+    downs, slow calls, and Python errors and crashes (pythonw has no console to show them)."""
+    import faulthandler
+    import sys
+    from logging.handlers import RotatingFileHandler
+
+    handler = RotatingFileHandler(data_dir("logs") / "desktop-studio.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger("singlestore_mcp")
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    stream = handler.stream
+    if sys.stderr is None:  # pythonw: uncaught errors in threads and the server would vanish
+        sys.stderr = stream
+    try:
+        faulthandler.enable(stream)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    def unhandled(args: threading.ExceptHookArgs) -> None:
+        log.error("error in thread %s", getattr(args.thread, "name", "?"), exc_info=(args.exc_type, args.exc_value, args.exc_traceback))  # type: ignore[arg-type]
+
+    threading.excepthook = unhandled
+
+
 class _IdleTimer:
     """Seconds without a request, not counting time the computer slept. Open pages can't ping during a sleep, so by
     the wall clock every sleep over five minutes looked like "all windows closed" and the server stopped on resume,
@@ -160,6 +189,7 @@ class _IdleTimer:
 
     def idle(self, now: float, last_activity: float) -> float:
         if now - self._last > SLEEP_GAP_SECONDS:
+            log.info("the computer slept for %.0f s", now - self._last)
             self._start = now
         self._last = now
         return now - max(self._start, last_activity)
@@ -227,7 +257,9 @@ def main() -> None:
         if not opts.no_open:
             _open_window(_workspace_url(state, args), opts.browser)
         return
+    _start_log()
     if state:
+        log.info("replacing the running server (older code)")
         _stop(state)  # running an older version of the code: replace it
 
     # Start-up work runs in parallel: the window opens at once on a "Starting…"
@@ -274,6 +306,7 @@ def main() -> None:
 
     metrics_store.start()  # metrics history for the Cluster Monitor (SINGLESTORE_MCP_METRICS=0 turns it off)
     fileio.write_text(_state_file(), json.dumps(state))
+    log.info("started: pid %s, port %s, build %s", os.getpid(), state["port"], build)
     if opts.no_open:
         print(_workspace_url(state, args), flush=True)
 
@@ -283,8 +316,14 @@ def main() -> None:
             # (the timer is asked every time: it notices sleeps by its own gaps)
             idle = timer.idle(time.time(), view.last_activity) >= IDLE_SHUTDOWN_SECONDS
             if idle and not view.open_pages(SILENT_PAGE_SECONDS):
+                log.info("stopping: no window open for %d s", IDLE_SHUTDOWN_SECONDS)
                 break
             time.sleep(1)
+        else:
+            log.info("stopping: asked to (a newer server replaces this one)")
+    except BaseException:
+        log.exception("stopped by an error")
+        raise
     finally:
         # The file stays (its port and token are reused by the next start); only the pid goes.
         try:

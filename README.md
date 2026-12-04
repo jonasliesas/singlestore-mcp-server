@@ -2195,6 +2195,13 @@ What happens underneath (`netguard.py`):
   Kept-alive Viya connections are replaced instead of reused.
 - A call never waits on a hung connection for long: a full pool waits at most
   2 minutes (`SINGLESTORE_MCP_POOL_WAIT`) and says why.
+- **While the cluster is down, calls answer at once.** Only the first call waits
+  for the connect timeout. After that, a call that needs a new connection checks
+  the cluster again (one check shared by all calls), waits at most 2 s for it, and
+  then says the cluster can't be reached. Before, with the VPN off, every query
+  waited 10 s and the views' polls queued up for close to a minute. When the VPN
+  comes back, its route change starts a new check at once, even if an older one
+  is still waiting on the dead route.
 - **SAS:** a Compute or CAS session Viya ended while the network was away is
   started again with the automatic S2 library and the startup code; the next run's
   log and the Workspace say once *The SAS session had ended … and was started again*
@@ -2473,7 +2480,11 @@ environment in `~/.singlestore-mcp`.
   another window on the same server (fast; notebooks and kernels are shared).
 - **Stopping:** close the windows. The server stops by itself 5 minutes after
   the last window closes, along with any notebook kernels. Time the computer
-  sleeps doesn't count, so an open window carries on after a sleep. A window
+  sleeps doesn't count, so an open window carries on after a sleep.
+- **Log:** `~/.singlestore-mcp/logs/desktop-studio.log` (3 × 1 MB) says when the
+  server started and stopped and why, sleeps, windows opening and closing, the
+  network's ups and downs, calls slower than 5 s, and Python errors. Send it
+  along when something goes wrong. A window
   left in the background, which Edge may freeze, also counts as open (for up
   to 12 hours without a sign of life).
 - **Updating:** run `git pull` and `uv sync` in the project folder. The next

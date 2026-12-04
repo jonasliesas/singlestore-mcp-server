@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import socket
@@ -38,6 +39,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ..browser_address import new_token
 from . import splash
 from ._core import page_html
+
+log = logging.getLogger(__name__)
+SLOW_CALL_S = 5.0  # calls this slow are logged (the desktop Studio's log)
 
 HOST_NAME = "singlestore-browser-view"
 _HOST_PAGE = Path(__file__).with_name("browser_host.html")
@@ -125,11 +129,14 @@ class BrowserView:
 
     def _page_seen(self, page: str) -> None:
         if page and len(page) <= 64 and page not in self._closed:
+            if page not in self._pages:
+                log.info("window opened (%d open)", len(self._pages) + 1)
             self._pages[page] = time.time()
 
     def _page_closed(self, page: str) -> None:
         if self._pages.pop(page, None) is not None:
             self._closed.add(page)
+            log.info("window closed (%d open)", len(self._pages))
 
     def open_pages(self, max_silence: float) -> int:
         """Windows not closed yet, without those silent for longer than ``max_silence`` s (the browser crashed)."""
@@ -259,10 +266,15 @@ class BrowserView:
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name not in self._tools:
             return _error_result(f"Tool {name!r} is not available in the browser view")
+        started = time.monotonic()
         try:
             result = asyncio.run(self._mcp.call_tool(name, arguments))
         except ToolError as exc:
             return _error_result(str(exc))
+        finally:
+            took = time.monotonic() - started
+            if took >= SLOW_CALL_S:
+                log.info("slow call: %s took %.1f s", name, took)
         return result.model_dump(by_alias=True, exclude_none=True, mode="json")
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:

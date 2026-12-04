@@ -108,6 +108,11 @@ _CONNECTION_LOST_CODES = {2003, 2006, 2013, 2055}
 # another route, a failure) every idle connection is (netguard.epoch).
 IDLE_PING_S = float(os.environ.get("SINGLESTORE_MCP_IDLE_PING", "300"))
 # A call waits at most this long for a free pooled connection (all of them busy) before it gives up readably.
+# While the cluster is known to be down, a call that needs a new connection waits this long for a fresh check, then
+# fails at once instead of each waiting out the connect timeout (10 s) itself: with the VPN off, the views' polls
+# queued up for tens of seconds, and kept the window's connections to the Studio busy after the VPN was back.
+RECHECK_WAIT_S = 2.0
+_probe_thread = threading.local()  # the health probe itself always really connects
 POOL_WAIT_S = float(os.environ.get("SINGLESTORE_MCP_POOL_WAIT", "120"))
 
 
@@ -363,6 +368,9 @@ class Database:
             if why == "ping":
                 self._drop_idle()
         try:
+            if (not warming and netguard.is_down("singlestore") and not getattr(_probe_thread, "on", False)
+                    and not netguard.recheck("singlestore", RECHECK_WAIT_S)):
+                raise _lost(OSError(netguard.last_error("singlestore") or "the cluster can't be reached"))
             return self._connect()
         except BaseException:
             with self._cond:
@@ -725,7 +733,11 @@ def _on_connection_change() -> None:
 def _probe() -> None:
     # Only once the pool has been used (the active connection may not even be set up).
     if db._open or db._idle or netguard.is_down("singlestore"):
-        db.ping()
+        _probe_thread.on = True
+        try:
+            db.ping()
+        finally:
+            _probe_thread.on = False
 
 
 netguard.set_probe("singlestore", _probe)

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import collections
 import itertools
+import logging
 import os
 import socket
 import sys
@@ -155,6 +156,10 @@ def moved(info: tuple[str, tuple[Any, ...], int] | None) -> bool:
 
 # ------------------------------------------------------------------ epoch, watcher
 
+# Only the desktop Studio writes these anywhere (its log file); elsewhere they go nowhere, not to stderr.
+log = logging.getLogger(__name__)
+logging.getLogger("singlestore_mcp").addHandler(logging.NullHandler())
+
 _lock = threading.RLock()
 _epoch = 0
 _events: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
@@ -178,6 +183,8 @@ def bump(reason: str) -> int:
             _network_event = time.time()
         _events.append({"at": time.time(), "event": reason, "epoch": _epoch})
         listeners = list(_listeners)
+    if not reason.endswith("-down"):  # (a service going down is logged with its error)
+        log.info("network event: %s", reason)
     for fn in listeners:
         try:
             fn(reason)
@@ -301,6 +308,9 @@ def _watch() -> None:
 _health: dict[str, dict[str, Any]] = {}
 _probes: dict[str, Callable[[], None]] = {}
 _probing: dict[str, float] = {}
+_probe_started: dict[str, float] = {}
+_probe_started_wall: dict[str, float] = {}
+_probe_thread = threading.local()  # .started: when the probe running on this thread began (time.time())
 _notices: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
 _notice_ids = itertools.count(1)
 
@@ -312,11 +322,15 @@ def failure(service: str, error: BaseException | str) -> None:
     first = False
     with _lock:
         h = _health.setdefault(service, {"state": "ok"})
+        started = getattr(_probe_thread, "started", None)
+        if started is not None and started < float(h.get("recovered") or 0):
+            return  # a check from before the service came back (it hung on the old route): out of date
         if h.get("state") != "down":
             first = True
             h.update(state="down", since=now, failures=0)
         h.update(error=text, last_failure=now, failures=int(h.get("failures") or 0) + 1)
     if first:
+        log.warning("%s down: %s", service, text)
         bump(f"{service}-down")
     ensure_watching()
 
@@ -335,6 +349,7 @@ def success(service: str) -> None:
             return
         down_s = round(time.time() - float(h.get("since") or time.time()), 1)
         h.update(state="ok", recovered=time.time(), down_s=down_s, error=None, failures=0)
+    log.info("%s back after %.0f s", service, down_s)
 
 
 def is_down(service: str) -> bool:
@@ -367,11 +382,20 @@ def probe(service: str, force: bool = False) -> bool:
         h = _health.get(service) or {}
         long_down = h.get("state") == "down" and time.time() - max(float(h.get("since") or time.time()), _network_event) > 120
         every = max(PROBE_EVERY_S, 30.0) if long_down else PROBE_EVERY_S
-        if last is not None and (last < 0 or (not force and now - last < every)):
+        running = last is not None and last < 0
+        # A check that began before the last network event (the VPN came back while it waited on a dead route) may hang
+        # until its timeout: a forced one starts next to it instead of waiting for it.
+        stale = running and _probe_started_wall.get(service, 0.0) < _network_event
+        if (running and not (force and stale)) or (not running and last is not None and not force and now - last < every):
             return False
         _probing[service] = -1.0  # running
+        _probe_started[service] = now
+        _probe_started_wall[service] = time.time()
+
+    started_wall = _probe_started_wall[service]
 
     def run() -> None:
+        _probe_thread.started = started_wall
         try:
             fn()
         except Exception:  # noqa: BLE001 - the probe records what it found
@@ -382,6 +406,25 @@ def probe(service: str, force: bool = False) -> bool:
 
     threading.Thread(target=run, name=f"s2-probe-{service}", daemon=True).start()
     return True
+
+
+def recheck(service: str, wait: float) -> bool:
+    """For a call while ``service`` is down: check it now (one probe at a time, shared by every caller) and wait up to
+    ``wait`` s from when that check started (a call that queries several times, or one that comes while the check runs,
+    doesn't wait again). True when it is back."""
+    probe(service, force=True)
+    deadline = _probe_started.get(service, time.monotonic()) + wait
+    while is_down(service) and time.monotonic() < deadline:
+        with _lock:
+            running = (_probing.get(service) or 0.0) < 0
+        if not running:
+            break
+        time.sleep(0.05)
+    return not is_down(service)
+
+
+def last_error(service: str) -> str | None:
+    return (_health.get(service) or {}).get("error")
 
 
 def probe_all(force: bool = False) -> None:
@@ -410,6 +453,8 @@ def reset_for_tests() -> None:
         _network_event = 0.0
         _health.clear()
         _probing.clear()
+        _probe_started.clear()
+        _probe_started_wall.clear()
         _peers.clear()
         _notices.clear()
         _events.clear()

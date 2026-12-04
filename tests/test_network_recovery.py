@@ -124,6 +124,33 @@ def test_an_outage_gives_a_readable_error_and_the_next_call_after_it_works(net) 
     assert q(pool) == [{"v": "1"}]
 
 
+def test_while_the_cluster_is_down_calls_fail_fast_and_recover_by_themselves(net, monkeypatch: pytest.MonkeyPatch) -> None:
+    """VPN off: only the first call waits for the connect timeout; the next ones answer within the short recheck,
+    also many at once (before, each waited the timeout itself and the views' polls queued up). Back: the next call
+    works, without waiting for the background probe."""
+    pool, proxy = net["db"], net["proxy"]
+    monkeypatch.setattr(db_mod, "RECHECK_WAIT_S", 0.5)  # (the connect timeout here is 2 s)
+    q(pool)
+    proxy.drop()
+    proxy.blackhole(accept_new=False)  # connects time out, as with the VPN off
+    err, first = _timed(lambda: q(pool))
+    assert isinstance(err, db_mod.ConnectionLost) and netguard.is_down("singlestore")
+    err, s = _timed(lambda: q(pool))
+    assert isinstance(err, db_mod.ConnectionLost) and "reconnects by itself" in str(err)
+    assert s < db_mod.RECHECK_WAIT_S + 0.5 < first, (s, first)
+    with ThreadPoolExecutor(8) as ex:
+        timed = list(ex.map(lambda _: _timed(lambda: q(pool)), range(8)))
+    assert all(isinstance(e, db_mod.ConnectionLost) for e, _ in timed)
+    assert max(t for _, t in timed) < db_mod.RECHECK_WAIT_S + 1, [round(t, 1) for _, t in timed]
+    # Back (the VPN's route appears) while the last check still hangs on the dead route: a fresh one goes at once.
+    proxy.restore()
+    netguard.bump("route")
+    value, s = _timed(lambda: q(pool))
+    assert value == [{"v": "1"}] and s < db_mod.RECHECK_WAIT_S + 0.5 and not netguard.is_down("singlestore")
+    time.sleep(2.5)  # the old check gives up on the dead route meanwhile: that doesn't count as down again
+    assert not netguard.is_down("singlestore"), netguard.snapshot()["services"]
+
+
 def test_a_login_that_never_finishes_gives_up(net, monkeypatch: pytest.MonkeyPatch) -> None:
     pool, proxy = net["db"], net["proxy"]
     monkeypatch.setattr(netguard, "CONNECT_DEADLINE_S", 2.0)

@@ -213,6 +213,9 @@ def test_a_frozen_window_keeps_the_standalone_server(ui, test_home, sql_dir) -> 
 
         page.goto("about:blank")  # closed
         proc.wait(idle + 20)
+        logged = (test_home / "logs" / "desktop-studio.log").read_text(encoding="utf-8")
+        for line in ("started: pid", "window opened (1 open)", "window closed (0 open)", "stopping: no window open"):
+            assert line in logged, f"{line!r} not in the desktop Studio's log:\n{logged[-1500:]}"
     finally:
         if proc.poll() is None:
             proc.kill()
