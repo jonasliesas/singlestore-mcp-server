@@ -305,6 +305,10 @@ def main() -> None:
     from . import metrics_store
 
     metrics_store.start()  # metrics history for the Cluster Monitor (SINGLESTORE_MCP_METRICS=0 turns it off)
+    from . import saved_sql
+
+    # A full-text test cut off by a stop or crash: set the event trace back (in the background: needs the cluster).
+    threading.Thread(target=saved_sql.recover, name="capture-recover", daemon=True).start()
     fileio.write_text(_state_file(), json.dumps(state))
     log.info("started: pid %s, port %s, build %s", os.getpid(), state["port"], build)
     if opts.no_open:

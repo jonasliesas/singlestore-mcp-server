@@ -53,6 +53,18 @@
   details.qh-more { margin-top: 10px; font-size: var(--s2-fs-xs); }
   details.qh-more summary { cursor: pointer; color: var(--s2-text-2); }
   details.qh-more pre { max-height: 260px; overflow: auto; white-space: pre; }
+  .qh-star { color: var(--s2-warn); margin-right: 4px; }
+  .qh-capture { margin-bottom: 14px; }
+  .qh-capture h2, .qh-h2 { font-size: var(--font-text-md-size, 14px); margin: 0 0 6px; font-weight: var(--font-weight-semibold, 600); }
+  .qh-h2 { margin: 16px 0 8px; }
+  .qh-h3 { font-size: var(--s2-fs-sm, 13px); margin: 10px 0 6px; font-weight: var(--font-weight-semibold, 600); }
+  .qh-capture-run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .qh-confirm { border: 1px solid var(--s2-warn); border-radius: var(--s2-radius-sm); padding: 8px 10px; margin-top: 8px; font-size: var(--s2-fs-xs); }
+  .qh-confirm p { margin: 0; line-height: 1.5; }
+  .qh-test { border: 1px solid var(--s2-border-2); border-radius: var(--s2-radius-sm); margin-bottom: 6px; }
+  .qh-test-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; flex-wrap: wrap; }
+  .qh-test-body { padding: 0 10px 8px; }
+  .qh-row-detail td { background: var(--s2-bg-2); white-space: normal !important; }
   .qh-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--s2-border-2); margin: 2px 0 10px; }
   .qh-tabs button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--s2-text-2); font-size: var(--s2-fs-sm, 13px);
     border-bottom: 2px solid transparent; margin-bottom: -1px; }
@@ -218,6 +230,10 @@ const state = {
   profile: {},           // key -> {loading, error, result}
   analyze: {},           // key -> {db: {loading, error, plan, running, result}}
   traceOpen: false,
+  saved: new Set(),      // statement keys of the saved statements (★)
+  savedOnly: false,      // the list shows only saved statements
+  savedTab: { loading: false, error: null, data: null, capture: null, tests: {}, openTest: null, openRows: new Set(), confirmDelete: null,
+    pollTimer: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false } },
 };
 try { state.group = localStorage.getItem("qh-group") !== "0"; state.plansOn = localStorage.getItem("qh-plans") === "1"; } catch {}
 
@@ -345,7 +361,7 @@ function planRowsFiltered() {
   const d = state.data;
   if (!d?.plans?.length || !state.plansOn || state.shape || state.user || state.category) return [];
   const q = state.search.trim().toLowerCase();
-  return d.plans.filter((p) => (showOwn() || !p.own) &&
+  return d.plans.filter((p) => (showOwn() || !p.own) && (!state.savedOnly || state.saved.has(p.stmt)) &&
     (!state.database || (p.database ?? "") === state.database) &&
     (!state.status || (state.status === "ok" ? p.failed === 0 : p.failed > 0)) &&
     (!state.origin || state.origin === "plan" || (state.origin === "-" ? !p.origin : p.origin === state.origin)) &&
@@ -359,7 +375,7 @@ function filtered() {
   if (!d) return [];
   if (state.origin === "plan") return [];
   const q = state.search.trim().toLowerCase();
-  const rows = d.events.filter((e) => (showOwn() || !e.own) &&
+  const rows = d.events.filter((e) => (showOwn() || !e.own) && (!state.savedOnly || state.saved.has(e.stmt)) &&
     (!state.user || e.user === state.user) &&
     (!state.database || (e.database ?? "") === state.database) &&
     (!state.status || (state.status === "ok") === e.ok) &&
@@ -444,6 +460,9 @@ function filters() {
       select("Source", state.origin, [["", "All"], ...origins.map((x) => [x, x]), ["-", "Other"], ...(plans.length ? [["plan", "Plan cache only"]] : [])], (v) => { state.origin = v; render(); })),
     h("label", { class: "qh-field" }, h("input", { class: "s2-input", type: "search", placeholder: "Search SQL or error…", value: state.search,
       "aria-label": "Search SQL", oninput: (e) => { state.search = e.target.value; renderList(); } })),
+    h("label", { class: "qh-field", title: "Only the saved statements (★): every run of them, whatever the values. The Saved tab lists them." },
+      h("input", { type: "checkbox", checked: state.savedOnly, onchange: (e) => { state.savedOnly = e.target.checked; render(); } }),
+      `★ Saved only (${fmt.number(state.saved.size)})`),
     h("label", { class: "qh-field", title: "Merge runs of the same statement (same text once the literal values are replaced, same database) into one row; open a row to see its runs" },
       h("input", { type: "checkbox", checked: state.group, onchange: (e) => {
         state.group = e.target.checked;
@@ -528,7 +547,7 @@ function renderList() {
     h("td", { class: e.origin ? "" : "null", title: sentBy(e.origin) ? `Ran on SingleStore, sent by ${sentBy(e.origin)} (probably: guessed from the SQL)` : "" }, e.origin ?? ""),
     h("td", { class: "num" }, e.rows == null ? "–" : fmt.number(e.rows)),
     h("td", {}, status(e.ok, e.error_code)),
-    h("td", { class: "sql", title: e.sql }, child ? "" : e.sql));
+    h("td", { class: "sql", title: e.sql }, child ? "" : [star(e.stmt), e.sql]));
   const body = h("tbody");
   for (const it of items.slice(0, 1000)) {
     if (it.kind === "run") { body.append(runRow(it.e, false)); continue; }
@@ -547,7 +566,7 @@ function renderList() {
           p.live ? "Plan cache" : "Plan cache (kept)"), p.origin ? ` ${p.origin}` : ""),
         h("td", { class: "num" }, fmt.number(p.rows)),
         h("td", {}, p.failed ? h("span", { class: "s2-badge err" }, `${fmt.number(p.failed)} failed`) : h("span", { class: "s2-badge ok" }, "OK")),
-        h("td", { class: "sql", title: p.sql }, p.sql)));
+        h("td", { class: "sql", title: p.sql }, star(p.stmt), p.sql)));
       continue;
     }
     const g = it;
@@ -573,7 +592,7 @@ function renderList() {
       h("td", { class: g.latest.origin ? "" : "null" }, g.latest.origin ?? ""),
       h("td", { class: "num" }, fmt.number(g.rows)),
       h("td", {}, g.failed ? h("span", { class: "s2-badge err" }, `${g.failed} failed`) : h("span", { class: "s2-badge ok" }, "OK")),
-      h("td", { class: "sql", title: g.latest.sql }, g.latest.sql)));
+      h("td", { class: "sql", title: g.latest.sql }, star(g.stmt), g.latest.sql)));
     if (open) {
       for (const e of [...g.runs].sort((a, b) => runTime(b) - runTime(a)).slice(0, 200)) body.append(runRow(e, true));
     }
@@ -684,6 +703,7 @@ function renderDetail() {
       h("button", { class: "s2-btn primary", disabled: !ev || t?.loading, onclick: () => tune(key) },
         t?.loading ? h("span", { class: "s2-spinner" }) : null, r ? "Analyze again" : "Get tuning recommendations"),
       h("button", { class: "s2-btn", disabled: !ev, onclick: () => copy(ev.query_text ?? "") }, "Copy SQL"),
+      saveButton(ev?.query_text ?? (row.sql_truncated ? "" : row.sql), row.database, row.stmt, { ms: row.ms, user: row.user }),
       S2.embedded() ? h("button", { class: "s2-btn", disabled: !ev, title: "Add this query to a test workload (Workload view) to replay it at a set rate",
         onclick: () => S2.openView("workload", { sql: S2W.strip(ev.query_text ?? ""), database: row.database ?? null }) }, "Add to workload") : null,
       S2.askClaudeButton({ disabled: !ev || state.claude[key]?.running, title: "Ask Claude: Claude looks at the query, the plan and the tables (read-only) and answers here",
@@ -720,7 +740,8 @@ function renderPlanDetail() {
     h("div", { class: "qh-actions" },
       h("button", { class: "s2-btn primary", disabled: t?.loading, onclick: () => tune(key) },
         t?.loading ? h("span", { class: "s2-spinner" }) : null, r ? "Analyze again" : "Get tuning recommendations"),
-      h("button", { class: "s2-btn", onclick: () => copy(p.sql) }, "Copy SQL")),
+      h("button", { class: "s2-btn", onclick: () => copy(p.sql) }, "Copy SQL"),
+      saveButton(p.sql, p.database, p.stmt, { runs: p.runs, avg_ms: p.avg_ms })),
     t?.loading ? h("div", { class: "s2-small s2-muted" }, "Analyzing the cached plan (nothing runs)…") : null,
     t?.error ? S2.errorBox(t.error) : null,
     r ? tuningBlock(key, r, p.database, { aggregate: true }) : null);
@@ -1152,13 +1173,14 @@ function render() {
       S2.fullscreenButton()),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
     h("div", { class: "qh-tabs", role: "tablist" },
-      [["queries", "Queries"], ["usage", "Usage"], ["trends", "Trends"], ["advisor", "Advisor"]].map(([k, label]) => h("button", { role: "tab", "aria-selected": String(state.tab === k),
+      [["queries", "Queries"], ["usage", "Usage"], ["trends", "Trends"], ["advisor", "Advisor"], ["saved", `★ Saved${state.saved.size ? ` (${state.saved.size})` : ""}`]].map(([k, label]) => h("button", { role: "tab", "aria-selected": String(state.tab === k),
         onclick: () => setTab(k) }, label))),
-    state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
+    state.tab === "saved" ? savedEl : state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
       filters(),
       h("div", { id: "qh-stats" }),
       h("div", { class: `qh-main${state.selected ? " with-detail" : ""}` }, listEl, state.selected ? detailEl : null)]);
   if (state.tab === "advisor") renderAdvisor();
+  else if (state.tab === "saved") renderSaved();
   else if (state.tab === "trends") renderTrends();
   else if (state.tab === "usage") renderUsage();
   else { renderList(); renderDetail(); }
@@ -1172,6 +1194,7 @@ function setTab(tab) {
   if (tab === "advisor" && !state.advisor.data && !state.advisor.loading) loadAdvisor(false);
   if (tab === "trends" && !state.trends.data && !state.trends.loading) loadTrends();
   if (tab === "usage" && !state.usage.data && !state.usage.loading) loadUsage();
+  if (tab === "saved" && !state.savedTab.loading) loadSaved();
 }
 
 // ---------------------------------------------------------------- the event trace's configuration (read-only)
@@ -1209,6 +1232,298 @@ function traceChip() {
   return h("span", { class: "qh-trace" },
     h("button", { class: `s2-btn ghost`, "aria-expanded": String(state.traceOpen), title: "What the query history records (event trace settings)",
       onclick: () => { state.traceOpen = !state.traceOpen; render(); } }, `ⓘ ${label}`), pop);
+}
+
+// ---------------------------------------------------------------- saved statements (★) and test captures
+// Saved from here or from the Cluster Monitor; starred on every run of the same statement (same text once the values
+// are replaced, same database). A test capture lists every statement that ran on the cluster during a short period.
+const star = (stmt) => (stmt && state.saved.has(stmt) ? h("span", { class: "qh-star", title: "Saved (Saved tab)" }, "★") : null);
+
+function setSavedKeys(keys) {
+  state.saved = new Set(keys ?? []);
+}
+
+function saveButton(sql, database, stmt, stats, source = "Query History") {
+  const saved = Boolean(stmt && state.saved.has(stmt));
+  return h("button", { class: "s2-btn", "aria-pressed": String(saved), disabled: !sql,
+    title: saved ? "Saved: listed in the Saved tab. Click to remove it." : "Save this statement: listed in the Saved tab, and starred wherever it runs again",
+    onclick: async (e) => {
+      e.stopPropagation();
+      try {
+        const r = saved ? await S2.callTool("saved_sql_remove", { stmt })
+          : await S2.callTool("saved_sql_save", { sql, database: database || null, source, stats });
+        setSavedKeys(r.keys);
+        S2.toast(saved ? "Removed from saved statements" : "Saved (Saved tab)", "ok");
+        // The Saved tab's list: read again now if it shows, else when it opens.
+        if (state.tab === "saved") loadSaved(); else { state.savedTab.data = null; render(); }
+      } catch (err) { S2.toast(`Couldn't ${saved ? "remove" : "save"}: ${err.message ?? err}`, "err"); }
+    } }, saved ? "★ Saved" : "☆ Save");
+}
+
+const savedEl = h("div");
+const DURATIONS = [[30, "30 s"], [60, "1 min"], [120, "2 min"], [300, "5 min"], [600, "10 min"], [1800, "30 min"]];
+const localWhen = (iso) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "–"; };
+const busyCapture = (c) => c && ["starting", "capturing", "finishing"].includes(c.state);
+
+async function loadSaved() {
+  const s = state.savedTab;
+  s.loading = true;
+  renderSaved();
+  try {
+    s.data = await S2.callTool("saved_sql_list", {});
+    s.error = null;
+    setSavedKeys(s.data.keys);
+    s.capture = s.data.capture;
+    if (busyCapture(s.capture)) pollCapture();
+  } catch (e) { s.error = e; }
+  finally { s.loading = false; if (state.tab === "saved") render(); }  // (the tab's label counts the saved too)
+}
+
+function pollCapture() {
+  const s = state.savedTab;
+  clearTimeout(s.pollTimer);
+  s.pollTimer = setTimeout(async () => {
+    try {
+      const r = await S2.callTool("capture_status", {});
+      const was = s.capture;
+      s.capture = r.capture;
+      if (busyCapture(s.capture)) { pollCapture(); }
+      else {
+        if (s.capture?.state === "done") { s.openTest = s.capture.id; S2.toast(`Test «${s.capture.name}» saved`, "ok"); }
+        if (s.capture?.state === "failed") S2.toast(`The test failed: ${s.capture.error}`, "err");
+        if (was) { await loadSaved(); if (s.openTest) loadTest(s.openTest); return; }
+      }
+    } catch { pollCapture(); }
+    if (state.tab === "saved") renderSaved();
+  }, 2000);
+}
+
+async function startCapture() {
+  const s = state.savedTab;
+  const f = s.form;
+  if (f.full && !f.confirm) { f.confirm = true; renderSaved(); return; }
+  f.confirm = false;
+  f.starting = true;
+  renderSaved();
+  try {
+    s.capture = await S2.callTool("capture_start", { name: f.name, seconds: f.seconds, full_text: f.full });
+    f.name = "";
+    pollCapture();
+  } catch (e) { S2.toast(`Couldn't start the test: ${e.message ?? e}`, "err"); }
+  finally { f.starting = false; renderSaved(); }
+}
+
+async function stopCapture() {
+  try { await S2.callTool("capture_stop", {}); } catch (e) { S2.toast(String(e.message ?? e), "err"); }
+}
+
+async function loadTest(id) {
+  const s = state.savedTab;
+  s.tests[id] = { loading: true };
+  renderSaved();
+  try { s.tests[id] = { data: await S2.callTool("saved_sql_test", { id }) }; }
+  catch (e) { s.tests[id] = { error: e }; }
+  renderSaved();
+}
+
+async function deleteTest(id) {
+  try {
+    await S2.callTool("saved_sql_delete_test", { id });
+    delete state.savedTab.tests[id];
+    if (state.savedTab.openTest === id) state.savedTab.openTest = null;
+    loadSaved();
+  } catch (e) { S2.toast(String(e.message ?? e), "err"); }
+}
+
+async function removeSaved(item) {
+  try {
+    const r = await S2.callTool("saved_sql_remove", { id: item.id });
+    setSavedKeys(r.keys);
+    loadSaved();
+  } catch (e) { S2.toast(String(e.message ?? e), "err"); }
+}
+
+function captureCard() {
+  const s = state.savedTab;
+  const c = s.capture;
+  const f = s.form;
+  const full = s.data?.full_max_s ?? 300;
+  if (busyCapture(c)) {
+    return h("section", { class: "s2-card qh-capture", "aria-label": "Test capture" },
+      h("h2", {}, "Test capture"),
+      h("div", { class: "qh-capture-run" }, h("span", { class: "s2-spinner" }),
+        c.state === "starting" ? ` Starting «${c.name}»${c.full_text ? " (setting the event trace to 0 ms)" : ""}…`
+          : c.state === "finishing" ? ` Finishing «${c.name}»: reading the plan cache and the runs${c.full_text ? ", then setting the event trace back" : ""}…`
+          : ` Capturing «${c.name}»: ${fmt.duration(c.left_s)} left · ${fmt.number(c.seen)} statements seen running so far`,
+        c.state === "capturing" ? h("button", { class: "s2-btn", onclick: stopCapture }, "Stop now") : null),
+      h("p", { class: "s2-small s2-faint" }, "Run what you want to capture now (SAS jobs, reports, the application). The test is saved here when it ends, also if you close this window."));
+  }
+  const durations = DURATIONS.filter(([v]) => !f.full || v <= full);
+  if (f.full && f.seconds > full) f.seconds = full;
+  return h("section", { class: "s2-card qh-capture", "aria-label": "Test capture" },
+    h("h2", {}, "Test capture"),
+    h("p", { class: "s2-small s2-muted" }, "Captures every statement that runs on the cluster during a short period, also the fastest, as a test of its own below. ",
+      "From the plan cache before and after (every statement, its runs and time; values shown as ^ and @), the process list every second, and the event trace's runs (full text)."),
+    c?.state === "failed" ? h("div", { class: "s2-error", style: { marginBottom: "8px" } }, `The last test failed: ${c.error}`) : null,
+    h("div", { class: "qh-filters" },
+      h("label", { class: "qh-field" }, "Name", h("input", { class: "s2-input", value: f.name, placeholder: "e.g. SAS VA report X", oninput: (e) => { f.name = e.target.value; } })),
+      h("span", { class: "qh-field" }, "Duration",
+        h("span", { class: "qh-seg", role: "group", "aria-label": "Duration" },
+          durations.map(([v, label]) => h("button", { "aria-pressed": String(f.seconds === v), onclick: () => { f.seconds = v; renderSaved(); } }, label)))),
+      h("label", { class: "qh-field", title: `Sets the cluster's Query_completion event trace to 0 ms for the test (at most ${fmt.duration(full)}) and back to its current settings afterwards. Needs ALTER EVENT TRACE.` },
+        h("input", { type: "checkbox", checked: f.full, onchange: (e) => { f.full = e.target.checked; f.confirm = false; renderSaved(); } }),
+        "Full text for every run"),
+      h("button", { class: "s2-btn primary", disabled: f.starting, onclick: startCapture }, f.starting ? h("span", { class: "s2-spinner" }) : null, "Start test")),
+    f.confirm ? h("div", { class: "qh-confirm", role: "alertdialog", "aria-label": "Confirm full text" },
+      h("p", {}, h("strong", {}, "This changes the cluster for everyone during the test. "),
+        `The Query_completion event trace is dropped and created again with Duration_threshold_ms = 0, so every query on the cluster is recorded with its text (for at most ${fmt.duration(Math.min(f.seconds, full))}). `,
+        "Afterwards it is set back to the settings it has now (also if the Studio stops mid-test: at its next start). ",
+        "SingleStore's documentation warns that 0 ms costs the cluster some performance, and runs the history kept before may be gone after the trace is created again. Needs the ALTER EVENT TRACE privilege."),
+      h("div", { class: "qh-actions" },
+        h("button", { class: "s2-btn primary", onclick: startCapture }, "Start with full text"),
+        h("button", { class: "s2-btn", onclick: () => { f.confirm = false; renderSaved(); } }, "Cancel"))) : null);
+}
+
+function testStatements(t) {
+  const s = state.savedTab;
+  const list = (t.statements ?? []).filter((x) => showOwn() || !x.own);
+  const hidden = (t.statements ?? []).length - list.length;
+  const body = h("tbody");
+  for (const x of list) {
+    const k = `${t.id}:${x.stmt}`;
+    const open = s.openRows.has(k);
+    const toggle = () => { open ? s.openRows.delete(k) : s.openRows.add(k); renderSaved(); };
+    body.append(h("tr", { class: open ? "open" : "", tabindex: "0", onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+      h("td", { class: "num" }, fmt.number(x.runs), x.failed ? h("span", { class: "qh-sub" }, `${fmt.number(x.failed)} failed`) : null),
+      h("td", { class: "num" }, x.avg_ms != null ? secs(x.avg_ms) : "–"),
+      h("td", { class: "num" }, secs(x.total_ms ?? 0)),
+      h("td", { class: x.database ? "" : "null" }, x.database ?? "–"),
+      h("td", { class: "sql", title: x.example ?? x.sql }, star(x.stmt), x.example ?? x.sql)));
+    if (open) {
+      const sql = x.example ?? x.sql;
+      body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "5" },
+        h("pre", { class: "s2-pre qh-sql" }, maskSecrets(sql)),
+        x.example && x.example !== x.sql ? h("details", { class: "qh-more" }, h("summary", {}, "As the plan cache has it (values replaced)"), h("pre", { class: "s2-pre" }, x.sql)) : null,
+        x.not_in_plancache ? h("div", { class: "s2-small s2-faint" }, "Not in the plan cache (not planned, or evicted meanwhile): counted from its traced runs.") : null,
+        h("div", { class: "qh-actions" },
+          h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(sql); } }, "Copy SQL"),
+          saveButton(sql, x.database, x.stmt, { runs: x.runs, avg_ms: x.avg_ms, test: t.name }, `Test: ${t.name}`),
+          editorButton(sql, x.database)))));
+    }
+  }
+  return [
+    h("h3", { class: "qh-h3" }, `Statements (${fmt.number(list.length)})`,
+      hidden ? h("span", { class: "s2-small s2-faint" }, ` · ${fmt.number(hidden)} of the Studio's own hidden ("Show Studio's own queries" in the Queries tab)`) : null),
+    list.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
+      h("thead", {}, h("tr", {}, ["Runs", "Avg", "Total", "Database", "SQL"].map((c) => h("th", { class: ["Runs", "Avg", "Total"].includes(c) ? "num" : "" }, c)))), body))
+      : h("div", { class: "s2-empty" }, "No statements ran on the cluster during this test."),
+  ];
+}
+
+function testRuns(t) {
+  const s = state.savedTab;
+  const runs = (t.runs ?? []).filter((r) => showOwn() || !r.own);
+  if (!runs.length) return null;
+  const body = h("tbody");
+  for (const [i, r] of runs.entries()) {
+    const k = `${t.id}:run:${i}`;
+    const open = s.openRows.has(k);
+    body.append(h("tr", { class: open ? "open" : "", onclick: () => { open ? s.openRows.delete(k) : s.openRows.add(k); renderSaved(); } },
+      h("td", {}, r.at), h("td", { class: "num" }, secs(r.ms)), h("td", {}, r.user ?? "–"), h("td", { class: r.database ? "" : "null" }, r.database ?? "–"),
+      h("td", {}, r.ok ? h("span", { class: "s2-badge ok" }, "OK") : h("span", { class: "s2-badge err", title: r.error_code ?? "" }, "Failed")),
+      h("td", { class: "sql", title: r.sql }, star(r.stmt), r.sql)));
+    if (open) {
+      body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "6" },
+        h("pre", { class: "s2-pre qh-sql" }, maskSecrets(r.sql)),
+        h("div", { class: "qh-actions" },
+          h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(r.sql); } }, "Copy SQL"),
+          saveButton(r.sql, r.database, r.stmt, { ms: r.ms, user: r.user, test: t.name }, `Test: ${t.name}`)))));
+    }
+  }
+  return h("details", { class: "qh-more", open: t.full_text },
+    h("summary", {}, `Each traced run with its full text (${fmt.number(runs.length)}${t.runs_limited ? ", the first only" : ""})`),
+    h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table qh-table" },
+      h("thead", {}, h("tr", {}, ["Finished", "Duration", "User", "Database", "Status", "SQL"].map((c) => h("th", { class: c === "Duration" ? "num" : "" }, c)))), body)));
+}
+
+function testBlock(sum) {
+  const s = state.savedTab;
+  const open = s.openTest === sum.id;
+  const t = s.tests[sum.id];
+  const toggle = () => {
+    s.openTest = open ? null : sum.id;
+    if (!open && !t?.data && !t?.loading) loadTest(sum.id);
+    renderSaved();
+  };
+  return h("div", { class: `qh-test${open ? " open" : ""}` },
+    h("div", { class: "qh-test-head", tabindex: "0", role: "button", "aria-expanded": String(open), onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+      h("span", { class: "qh-twisty" }, open ? "▾" : "▸"),
+      h("strong", {}, sum.name),
+      h("span", { class: "s2-small s2-muted" }, `${localWhen(sum.started)} · ${fmt.duration(sum.seconds)} · ${fmt.number(sum.statement_count)} statements · ${fmt.number(sum.run_count)} traced runs`),
+      h("span", { class: `s2-badge ${sum.full_text ? "info" : "plain"}`, title: sum.full_text ? "The event trace recorded every run with its text" : "Plan cache, process list and the trace's usual runs" }, sum.full_text ? "Full text" : "Plan cache"),
+      sum.trace_restore_error ? h("span", { class: "s2-badge err", title: sum.trace_restore_error }, "Trace not set back") : null),
+    open ? h("div", { class: "qh-test-body" },
+      t?.loading ? h("div", { class: "s2-small s2-muted" }, h("span", { class: "s2-spinner" }), " Loading the test…")
+        : t?.error ? S2.errorBox(t.error)
+        : t?.data ? [
+          ...(t.data.notes ?? []).map((n) => h("div", { class: "s2-small s2-faint" }, n)),
+          ...testStatements(t.data),
+          testRuns(t.data),
+          h("div", { class: "qh-actions" },
+            h("button", { class: "s2-btn", onclick: () => copy((t.data.statements ?? []).filter((x) => showOwn() || !x.own).map((x) => `${(x.example ?? x.sql).trim().replace(/;?$/, ";")}`).join("\n\n")) }, "Copy all statements"),
+            h("button", { class: "s2-btn ghost", onclick: () => { if (s.confirmDelete === sum.id) deleteTest(sum.id); else { s.confirmDelete = sum.id; renderSaved(); } } },
+              s.confirmDelete === sum.id ? "Click again to delete this test" : "Delete test"))] : null) : null);
+}
+
+function savedItems() {
+  const s = state.savedTab;
+  const list = s.data?.items ?? [];
+  if (!list.length) return h("div", { class: "s2-empty" }, "No saved statements yet. Save one with ☆ Save in a query's details (here or in the Cluster Monitor), or from a test.");
+  const body = h("tbody");
+  for (const it of list) {
+    const k = `item:${it.id}`;
+    const open = s.openRows.has(k);
+    const toggle = () => { open ? s.openRows.delete(k) : s.openRows.add(k); renderSaved(); };
+    body.append(h("tr", { class: open ? "open" : "", tabindex: "0", onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+      h("td", {}, h("span", { class: "qh-star" }, "★"), localWhen(it.saved)),
+      h("td", {}, it.source || "–"),
+      h("td", { class: it.database ? "" : "null" }, it.database ?? "–"),
+      h("td", { class: "sql", title: it.sql }, it.sql)));
+    if (open) {
+      body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "4" },
+        h("pre", { class: "s2-pre qh-sql" }, maskSecrets(it.sql)),
+        it.parameterized ? h("div", { class: "s2-small s2-faint" }, "From the plan cache: values are replaced (^ strings, @ numbers).") : null,
+        it.stats ? h("div", { class: "s2-small s2-faint" }, [it.stats.runs != null ? `${fmt.number(it.stats.runs)} runs` : null, it.stats.avg_ms != null ? `avg ${secs(it.stats.avg_ms)}` : null,
+          it.stats.ms != null ? `${secs(it.stats.ms)}` : null, it.stats.user ? `user ${it.stats.user}` : null, it.stats.test ? `test «${it.stats.test}»` : null].filter(Boolean).join(" · ")) : null,
+        h("div", { class: "qh-actions" },
+          h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(it.sql); } }, "Copy SQL"),
+          editorButton(it.sql, it.database),
+          h("button", { class: "s2-btn ghost", title: "The Queries tab, showing only saved statements", onclick: () => { state.savedOnly = true; setTab("queries"); } }, "Show runs in the history"),
+          h("button", { class: "s2-btn ghost", onclick: (e) => { e.stopPropagation(); removeSaved(it); } }, "Remove")))));
+    }
+  }
+  return h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
+    h("thead", {}, h("tr", {}, ["Saved", "From", "Database", "SQL"].map((c) => h("th", {}, c)))), body));
+}
+
+function renderSaved() {
+  if (state.tab !== "saved") return;
+  const s = state.savedTab;
+  if (!s.data) {
+    fill(savedEl, s.error ? S2.errorBox(s.error) : h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading the saved statements…"));
+    return;
+  }
+  const d = s.data;
+  const pend = d.pending_restore;
+  fill(savedEl,
+    s.error ? S2.errorBox(s.error) : null,
+    pend && d.restore_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } },
+      `A full-text test changed the event trace and it isn't set back yet (${d.restore_error}). The Studio tries again when this tab opens; an admin can also run: ${pend.sql}`) : null,
+    captureCard(),
+    h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
+    (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),
+    h("h2", { class: "qh-h2" }, `Saved statements (${(d.items ?? []).length})`),
+    savedItems());
 }
 
 // ---------------------------------------------------------------- usage: most used tables, most active users
@@ -1796,6 +2111,7 @@ async function refresh(full = false) {
     state.data = await S2.callTool("query_history_data", { min_ms: Math.round(state.minSeconds * 1000),
       ...(state.hours ? { hours: Number(state.hours) } : {}), ...(full ? { fresh: true } : {}) });
     state.error = null;
+    if (state.data.saved) setSavedKeys(state.data.saved);
     if (state.selected && !state.data.events.some((e) => e.key === state.selected)) state.selected = null;
   } catch (e) { state.error = e; }
   finally { state.loading = false; render(); reportContext(); }
@@ -1832,8 +2148,9 @@ await S2.connect({
       state.minSeconds = Math.max(1, (state.data.min_ms ?? 1000) / 1000);
       state.hours = state.data.hours ? String(state.data.hours) : "";
       if (state.data.advisor) state.advisor.data = state.data.advisor;
+      if (state.data.saved) setSavedKeys(state.data.saved);
     } catch (e) { state.error = e; }
-    if (["advisor", "trends", "usage"].includes(state.data?.tab)) setTab(state.data.tab);
+    if (["advisor", "trends", "usage", "saved"].includes(state.data?.tab)) setTab(state.data.tab);
     else render();
     reportContext();
     // The tool result carries only the latest queries (it must stay small); load the full list now.

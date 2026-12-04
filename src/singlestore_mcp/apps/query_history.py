@@ -19,7 +19,7 @@ from typing import Any
 
 from mcp.types import CallToolResult, ToolAnnotations
 
-from .. import assistant, history_store, query_advisor, remote, sas_ep
+from .. import assistant, history_store, query_advisor, remote, sas_ep, saved_sql
 from ..db import db, quote_identifier
 from ._core import APP_ONLY, apps, jsonable, jsonable_rows, register_app, tool_result, with_browser_link
 
@@ -167,6 +167,7 @@ def collect(min_ms: int = MIN_RUNTIME_MS, hours: float | None = None, limit: int
         "plancache_error": None if plans is not None else "The plan cache couldn't be read (MV_PLANCACHE).",
         # How old the reused reads are (0: read now): the plan figures and the trace's state.
         "cache_age_s": {"plans": plans_age, "trace": trace_age},
+        "saved": saved_sql.keys(),  # statement keys of the saved statements (★)
     }
 
 
@@ -1179,11 +1180,12 @@ def query_history(min_seconds: float = 1.0, hours: float | None = None, tab: str
         hours: Only the last N hours (default: everything in the history).
         tab: "queries" (default), "trends" (daily / hourly load, failures and p95 from a local copy of the history
             kept across the cluster's ring buffer, plus queries that got slower), "usage" (most used tables and
-            most active users) or "advisor" (table-design advice from the whole history).
+            most active users), "advisor" (table-design advice from the whole history) or "saved" (saved statements and
+            test captures: every statement that ran during a short test period).
 
     The result includes ``browser_url``: post it as a clickable link right under the app.
     """
-    tab = tab if tab in ("advisor", "trends", "usage") else "queries"
+    tab = tab if tab in ("advisor", "trends", "usage", "saved") else "queries"
     full = collect(int(max(1.0, min_seconds) * 1000), hours)
     data = {**_first_slice(full), "tab": tab}
     args = {"min_seconds": min_seconds, **({"hours": hours} if hours else {}), **({"tab": tab} if tab != "queries" else {})}
@@ -1402,3 +1404,74 @@ def query_history_assistant_warm() -> CallToolResult:
     """Start the screen's Claude process ahead of the first question (no model call)."""
     started = assistant.warm(_WORKER_ID)
     return tool_result("Assistant ready." if started else "Assistant unavailable.", {"warm": started})
+
+
+# ------------------------------------------------------------------ saved statements and test captures (Saved tab)
+# Also called from the Cluster Monitor (★ Save). Stored per user in saved_sql.json.
+_IDEMPOTENT = ToolAnnotations(idempotentHint=True)
+
+
+def _saved_overview() -> dict[str, Any]:
+    problem = saved_sql.recover()
+    return {"items": saved_sql.items(), "tests": saved_sql.tests(), "capture": saved_sql.status(),
+            "pending_restore": saved_sql.pending_restore(), "restore_error": problem, "keys": saved_sql.keys(),
+            "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S}
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def saved_sql_list() -> CallToolResult:
+    """Saved statements, test captures (summaries) and a running test's status."""
+    data = _saved_overview()
+    return tool_result(f"{len(data['items'])} saved statements, {len(data['tests'])} tests", data)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
+def saved_sql_save(sql: str, database: str | None = None, source: str = "", note: str = "",
+                   stats: dict[str, Any] | None = None) -> CallToolResult:
+    """Save a statement (★). Saving it again updates its text."""
+    item = saved_sql.add(sql, database, source, note, stats)
+    return tool_result("Saved", {"item": item, "keys": saved_sql.keys()})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
+def saved_sql_remove(id: str | None = None, stmt: str | None = None) -> CallToolResult:  # noqa: A002 - the app's name
+    """Remove a saved statement, by its id or its statement key."""
+    removed = saved_sql.remove(id, stmt)
+    return tool_result("Removed" if removed else "Not saved", {"removed": removed, "keys": saved_sql.keys()})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def saved_sql_test(id: str) -> CallToolResult:  # noqa: A002
+    """One test capture in full: its statements, the traced runs and what the process list saw."""
+    t = saved_sql.test(id)
+    if t is None:
+        raise ValueError("No such test")
+    return tool_result(f"Test {t['name']}: {len(t['statements'])} statements", t)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
+def saved_sql_delete_test(id: str) -> CallToolResult:  # noqa: A002
+    """Delete a test capture."""
+    return tool_result("Deleted", {"deleted": saved_sql.delete_test(id)})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY)
+def capture_start(name: str = "", seconds: int = 60, full_text: bool = False) -> CallToolResult:
+    """Start a test capture: every statement that runs on the cluster in the next ``seconds`` (the plan cache before
+    and after, the process list each second, the trace's runs). ``full_text`` sets the Query_completion event trace
+    to 0 ms for the test and back afterwards (needs ALTER EVENT TRACE; at most 5 minutes)."""
+    st = saved_sql.start(name, seconds, full_text)
+    return tool_result(f"Capturing for {st['seconds']} s", st)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def capture_status() -> CallToolResult:
+    """The running (or last) test capture: its state, seconds left and statements seen so far."""
+    st = saved_sql.status()
+    return tool_result(st["state"] if st else "No test", {"capture": st})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
+def capture_stop() -> CallToolResult:
+    """End the running test now (it is saved as it is)."""
+    return tool_result("Stopping", {"capture": saved_sql.stop()})

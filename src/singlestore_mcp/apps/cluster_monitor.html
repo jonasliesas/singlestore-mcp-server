@@ -72,6 +72,8 @@
   .cm-q td.verylong { color: var(--s2-err); font-weight: var(--font-weight-semibold, 600); }
   .cm-q tbody tr { cursor: pointer; }
   .cm-q-detail td { background: var(--s2-bg-2); white-space: normal !important; }
+  .cm-q-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .cm-star { color: var(--s2-warn); margin-right: 4px; }
   .cm-q-detail .row { display: flex; gap: 14px; flex-wrap: wrap; font-size: var(--s2-fs-xs); color: var(--s2-text-2); margin-bottom: 6px; }
   html[data-display-mode="fullscreen"] .cm-q-wrap { max-height: calc(100vh / var(--s2-zoom) - 420px) !important; }
   /* Tabs, and the overview's two columns: chart beside the node cards on wide screens. */
@@ -136,6 +138,7 @@ const REFRESH_MS = 5000;
 
 const state = {
   data: null, error: null, loading: false,
+  saved: new Set(),  // statement keys of the saved statements (★, Query History → Saved)
   auto: true, timer: null,
   includeInternal: false,
   // The Studio's own statements (this monitor, the alert checks, the editor's schema reads; flagged ``own`` by the
@@ -458,7 +461,7 @@ function queriesTable(qs, names, done = []) {
         q.finished_s != null ? `≥ ${fmt.duration(q.seconds)}` : fmt.duration(q.seconds)),
       h("td", { title: q.finished_s != null ? "No longer in the process list: it finished (or was killed) since the last refresh" : "" },
         q.finished_s != null ? `finished ${q.finished_s ? `${q.finished_s}s ago` : "now"}` : (q.state || q.command)),
-      h("td", { class: "sql", title: open ? "" : (q.sql ?? "") }, q.sql ?? `(${q.command})`)));
+      h("td", { class: "sql", title: open ? "" : (q.sql ?? "") }, star(q.stmt), q.sql ?? `(${q.command})`)));
     if (open) {
       body.append(h("tr", { class: "cm-q-detail" }, h("td", { colspan: String(cols.length) },
         h("div", { class: "row" },
@@ -467,7 +470,10 @@ function queriesTable(qs, names, done = []) {
           q.resource_pool ? h("span", {}, `Resource pool: ${q.resource_pool}`) : null,
           q.queued_reason ? h("button", { class: "s2-badge warn", style: { cursor: "pointer", border: 0 }, title: "Open the resource pools and the workload manager queue in the Security view",
             onclick: (e) => { e.stopPropagation(); openPools(); } }, `Queued: ${q.queued_reason} →`) : null),
-        q.sql ? S2.askClaudeButton({ title: "Ask Claude about this query", onclick: (e) => { e.stopPropagation(); askAbout(q); } }) : null)));
+        q.sql ? h("div", { class: "cm-q-actions" },
+          copyButton(q.sql),
+          saveButton(q.sql, q.database, q.stmt, { ms: q.seconds != null ? q.seconds * 1000 : undefined, user: q.user }),
+          S2.askClaudeButton({ title: "Ask Claude about this query", onclick: (e) => { e.stopPropagation(); askAbout(q); } })) : null)));
     }
   }
   return h("div", { class: "s2-table-wrap cm-q-wrap", style: { maxHeight: "380px" } },
@@ -489,20 +495,46 @@ function recentTable(rs, names) {
     body.append(h("tr", { class: open ? "open" : "", onclick: () => { open ? state.open.delete(k) : state.open.add(k); render(); } },
       h("td", { class: "num ago", title: "When it last started (the plan cache's LAST_EXECUTED)" }, r.ago_s ? agoText(r.ago_s) : "now"),
       h("td", { title: r.node }, names[r.node_id] ?? r.node),
-      h("td", {}, r.database),
+      h("td", { class: r.database ? "" : "null", title: r.database ? "" : "No database selected (tables named db.table)" }, r.database ?? "–"),
       h("td", { class: "num ms" }, r.avg_ms != null ? `${fmt.number(r.avg_ms)} ms` : "–"),
       h("td", { class: "num", title: "Runs since this plan was compiled, not only in this window" }, fmt.number(r.runs)),
-      h("td", { class: "sql", title: open ? "" : r.sql }, r.sql)));
+      h("td", { class: "sql", title: open ? "" : r.sql }, star(r.stmt), r.sql)));
     if (open) {
       body.append(h("tr", { class: "cm-q-detail" }, h("td", { colspan: "6" },
         h("div", { class: "row" }, h("span", {}, `${fmt.number(r.runs)} runs since compiled`), r.rollbacks ? h("span", {}, `${fmt.number(r.rollbacks)} rolled back`) : null,
           h("span", {}, "Constants are shown as ^ (parameterized plan text)")),
-        S2.askClaudeButton({ title: "Ask Claude about this statement", onclick: (e) => { e.stopPropagation(); S2.sendPrompt(`This statement ran on SingleStore (database ${r.database}, average ${r.avg_ms} ms over ${r.runs} runs since its plan was compiled). Explain what it does and whether it could be faster:\n\n${r.sql}`); } }))));
+        h("div", { class: "cm-q-actions" },
+          copyButton(r.sql),
+          saveButton(r.sql, r.database, r.stmt, { runs: r.runs, avg_ms: r.avg_ms }),
+          S2.askClaudeButton({ title: "Ask Claude about this statement", onclick: (e) => { e.stopPropagation(); S2.sendPrompt(`This statement ran on SingleStore (database ${r.database}, average ${r.avg_ms} ms over ${r.runs} runs since its plan was compiled). Explain what it does and whether it could be faster:\n\n${r.sql}`); } })))));
     }
   }
   return h("div", { class: "s2-table-wrap cm-q-wrap recent" },
     h("table", { class: "s2-table cm-q" }, h("thead", {}, h("tr", {},
       ["Last run", "Node", "Database", "Avg time", "Runs", "Statement"].map((c) => h("th", { class: ["Last run", "Avg time", "Runs"].includes(c) ? "num" : "" }, c)))), body));
+}
+
+// ---- Copy and save (★): saved statements are listed in Query History → Saved, and starred in both views
+const star = (stmt) => (stmt && state.saved.has(stmt) ? h("span", { class: "cm-star", title: "Saved (Query History → Saved)" }, "★") : null);
+
+function copyButton(sql) {
+  return h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); S2.copy(sql, "SQL copied"); } }, "Copy SQL");
+}
+
+function saveButton(sql, database, stmt, stats) {
+  const saved = Boolean(stmt && state.saved.has(stmt));
+  return h("button", { class: "s2-btn", "aria-pressed": String(saved),
+    title: saved ? "Saved: listed in Query History → Saved. Click to remove it." : "Save this statement: listed in Query History → Saved, and starred wherever it runs again",
+    onclick: async (e) => {
+      e.stopPropagation();
+      try {
+        const r = saved ? await S2.callTool("saved_sql_remove", { stmt })
+          : await S2.callTool("saved_sql_save", { sql, database: database || null, source: "Cluster Monitor", stats });
+        state.saved = new Set(r.keys ?? []);
+        S2.toast(saved ? "Removed from saved statements" : "Saved (Query History → Saved)", "ok");
+        render();
+      } catch (err) { S2.toast(`Couldn't ${saved ? "remove" : "save"}: ${err.message ?? err}`, "err"); }
+    } }, saved ? "★ Saved" : "☆ Save");
 }
 
 // Queued queries: show the pools and the queue in the Security view (a Workspace view, or its own window).
@@ -1322,6 +1354,7 @@ function trackFinished(prev, now) {
 }
 
 function accept(data) {
+  if (data.saved) state.saved = new Set(data.saved);
   const done = trackFinished(state.data?.all?.queries, data.queries);
   data.all = { queries: data.queries, recent: data.recent ?? [], finished: done };
   applyOwn(data);

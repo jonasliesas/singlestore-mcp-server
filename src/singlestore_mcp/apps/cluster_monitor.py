@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from mcp.types import CallToolResult, ToolAnnotations
 
-from .. import history_store
+from .. import history_store, saved_sql
 from ..db import db
 from ._core import APP_ONLY, apps, jsonable_rows, register_app, tool_result, with_browser_link
 
@@ -219,7 +219,8 @@ _RECENT_SQL = (
     " FROM information_schema.MV_PLANCACHE p JOIN information_schema.MV_NODES n ON n.ID = p.NODE_ID"
     " WHERE n.TYPE <> 'LEAF' AND p.LAST_EXECUTED >= NOW() - INTERVAL %s SECOND"
     " AND p.QUERY_TEXT NOT LIKE %s AND p.QUERY_TEXT NOT LIKE %s"
-    " AND p.DATABASE_NAME NOT IN ('', 'information_schema')"
+    # Also statements without a database (USE not set, tables named db.table): only information_schema reads go.
+    " AND p.DATABASE_NAME <> 'information_schema'"
     " ORDER BY p.LAST_EXECUTED DESC, p.AVERAGE_EXEC_TIME DESC LIMIT 200"
 )
 _RECENT_PARAMS = (_RECENT_SECONDS, "SELECT SQL_NO_LOGGING%", "%binary_serialization%")
@@ -231,13 +232,14 @@ def _recent(names: dict[int, str]) -> list[dict[str, Any]]:
         out.append({
             "node_id": r["NODE_ID"],
             "node": names.get(r["NODE_ID"], str(r["NODE_ID"])),
-            "database": r["DATABASE_NAME"],
+            "database": r["DATABASE_NAME"] or None,
             "sql": r["QUERY_TEXT"],
             "runs": int(r["RUNS"] or 0),          # since the plan was loaded, not just in the window
             "rollbacks": int(r["ROLLBACKS"] or 0),
             "avg_ms": r["AVERAGE_EXEC_TIME"],
             "ago_s": max(0, int(r["AGO_S"] or 0)),
             "own": history_store.is_studio_query(r["QUERY_TEXT"], r["DATABASE_NAME"]),
+            "stmt": history_store.statement_key(r["QUERY_TEXT"], r["DATABASE_NAME"] or None, parameterized=True),
         })
     return out
 
@@ -318,12 +320,14 @@ def collect(include_internal: bool = False) -> dict[str, Any]:
                 "queued_reason": q["REASON_FOR_QUEUEING"] or None,
                 # This server's own statements (this monitor, the alert checks, …: "/* s2-…" marker).
                 "own": history_store.is_studio_query(q["INFO"], q["DB"]),
+                "stmt": history_store.statement_key(q["INFO"], q["DB"] or None) if q["INFO"] else None,
             }
             for q in queries
         ],
         "idle_connections": int(idle or 0),
         "recent_seconds": _RECENT_SECONDS,
         "recent": [{**r, "node": node_names.get(r["node_id"], r["node"])} for r in recent_rows],
+        "saved": saved_sql.keys(),  # statement keys of the saved statements (★)
     }
 
 
