@@ -1211,7 +1211,7 @@ function openFile(name, { newTab = false } = {}) {
 }
 
 // ---------------------------------------------------------------- Claude panel (in-app assistant)
-const chat = { waiting: false, lastSeq: 0, messages: [], job: null, warmed: null };
+const chat = { waiting: false, lastSeq: 0, messages: [], job: null, warmed: null, pollFails: 0 };
 function toggleChat(open = !state.chatOpen) {
   state.chatOpen = open;
   chatEl.hidden = !open;
@@ -1288,7 +1288,7 @@ async function ask() {
   const question = askBox.value.trim();
   if (!question || chat.waiting) return;
   chat.messages.push({ from: "you", text: question });
-  askBox.value = ""; chat.waiting = true; chat.job = null;
+  askBox.value = ""; chat.waiting = true; chat.job = null; chat.pollFails = 0;
   renderChat();
   try {
     await S2.callTool("notebook_ask", { notebook_id: notebookId, question, context: notebookContext(), profile: profileSelect.value });
@@ -1310,9 +1310,19 @@ async function pollInbox() {
       chat.lastSeq = Math.max(chat.lastSeq, m.seq);
     }
     if (messages.length && !job) chat.waiting = false;
+    chat.pollFails = 0;
     if (messages.length || (chat.waiting && changed)) renderChat();
-  } catch {}
+  } catch (e) {
+    // A failed read now and then is fine (the next one catches up); many in a row: stop "waiting for Claude" and say
+    // so, rather than spin forever. The answer isn't lost: the next question's reads pick it up.
+    if (++chat.pollFails < INBOX_MAX_FAILS || !chat.waiting) return;
+    chat.pollFails = 0;
+    chat.waiting = false;
+    chat.messages.push({ from: "error", text: `Couldn't read Claude's answer (${cleanError(e).message}). It may still come: ask again or reopen the notebook.` });
+    renderChat();
+  }
 }
+const INBOX_MAX_FAILS = 8;  // reads 1.5 s apart: ~12 s
 (function inboxLoop() {
   setTimeout(async () => { if (S2.app && chat.waiting) await pollInbox(); inboxLoop(); }, chat.waiting ? 1500 : 3000);
 })();
