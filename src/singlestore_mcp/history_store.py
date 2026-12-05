@@ -35,15 +35,26 @@ _MARKER = "/* s2-history-store */"
 SHAPE_CHARS = 400          # a shape is identified by the first 400 characters of the SQL
 _SAMPLE_CHARS = 300
 # Password-like parameters (e.g. sasepFunction's databasePassword="…", libname pwd=…) are never stored.
-_SECRET_KEY = r"""(\b\w*(?:password|passwd|pwd|secret|token)\w*(?:\\?["'])?\s*[=:]\s*)"""  # key= / "key": / \"key\":
+# Also cloud keys: aws_access_key_id / aws_secret_access_key / aws_session_token, Azure account_key and SAS tokens
+# (sas_token), GCS access_id / secret_key, Kafka sasl.password / ssl.key.password (the part after the dot matches).
+_SECRET_KEY = (r"""(\b\w*(?:password|passwd|pwd|secret|token|access_key_id|account_key|access_id)\w*"""
+               r"""(?:\\?["'])?\s*[=:]\s*)""")  # key= / "key": / \"key\":
 _SECRET_QUOTED = re.compile(_SECRET_KEY + r"""(\\?["'])(.*?)(?<!\\)\2""", re.I)  # key="…" / key='…' / key=\"…\"
 _SECRET_BARE = re.compile(_SECRET_KEY + r"""([^\s,;)"'\\]+)""", re.I)          # key=value
+# The signature of an Azure SAS token / signed URL (…&sig=…).
+_SAS_SIG = re.compile(r"""([?&\s"']sig=)([^&\s"'\\]+)""", re.I)
+# CREATE / ALTER PIPELINE … CREDENTIALS '{…}': every value in the JSON, whatever its key.
+_CREDENTIALS = re.compile(r"""(\bCREDENTIALS\s+)'((?:[^'\\]|\\.|'')*)'""", re.I)
+_JSON_VALUE = re.compile(r"""("(?:[^"\\]|\\.)*"\s*:\s*)("(?:[^"\\]|\\.)*"|[^\s,}"]+)""")
 
 
 def mask_secrets(text: str | None) -> str | None:
-    """The text with the values of password-like parameters replaced by ***."""
+    """The text with the values of password-like parameters, cloud keys, SAS signatures and pipeline CREDENTIALS
+    replaced by ***."""
     if not text:
         return text
+    text = _CREDENTIALS.sub(lambda m: m.group(1) + "'" + _JSON_VALUE.sub(lambda v: f'{v.group(1)}"***"', m.group(2)) + "'", text)
+    text = _SAS_SIG.sub(lambda m: f"{m.group(1)}***", text)
     text = _SECRET_QUOTED.sub(lambda m: f"{m.group(1)}{m.group(2)}***{m.group(2)}", text)
     return _SECRET_BARE.sub(lambda m: m.group(0) if m.group(2) == "***" else f"{m.group(1)}***", text)
 _MIN_SYNC_GAP_S = 20
@@ -321,7 +332,9 @@ _SAS_EP = re.compile(r"`?sasepFunction`?\s*\(|\b(?:FROM|JOIN|INTO|UPDATE)\s+`?EP
 SAS_WORK_TABLE = re.compile(r"^(?:_dm|_flw|SASTMP)", re.I)
 # Bump when origin() changes, so stored rows are labelled again (see _migrate). 1: VA / CAS EP format functions.
 _ORIGIN_RULES = 1
-_SECRETS_MASKED = 2  # user_version from which stored samples / plan texts have their secrets masked
+# user_version from which stored samples / plan texts have their secrets masked; bump when mask_secrets() masks more,
+# so older rows are masked again (once). 3: cloud keys, SAS signatures, pipeline CREDENTIALS.
+_SECRETS_MASKED = 3
 
 
 _WORKLOAD = re.compile(r"\s*/\* workload:(.+?) stmt:[\w\-]+ \*/")

@@ -24,6 +24,31 @@ def test_mask_secrets(text: str, kept: str) -> None:
     assert SECRET not in out and kept in out, out
 
 
+@pytest.mark.parametrize("text,kept", [
+    (f"""CREATE PIPELINE p AS LOAD DATA S3 'b/x' CONFIG '{{"region": "us-east-1"}}' CREDENTIALS '{{"aws_access_key_id": "{SECRET}", "aws_secret_access_key": "{SECRET}x", "aws_session_token": "{SECRET}y"}}' INTO TABLE t""",
+     '"aws_access_key_id": "***"'),
+    (f"""CREATE PIPELINE p AS LOAD DATA AZURE 'c/p' CREDENTIALS '{{"account_name": "acct", "account_key": "{SECRET}"}}' INTO TABLE t""",
+     '"account_key": "***"'),
+    (f"""ALTER PIPELINE p SET CREDENTIALS '{{"whatever_it_is": "{SECRET}", "n": 12345{SECRET[:3]}}}'""", '"whatever_it_is": "***"'),
+    (f"""CREATE PIPELINE k AS LOAD DATA KAFKA 'h:9092/t' CREDENTIALS '{{"sasl.password": "{SECRET}", "ssl.key.password": "{SECRET}"}}' INTO TABLE t""",
+     '"sasl.password": "***"'),
+    (f"LOAD DATA FROM 'https://acct.blob.core.windows.net/c/f.csv?sv=2024&sp=r&sig={SECRET}' INTO t", "sig=***"),
+    (f"sas_token='{SECRET}'", "sas_token='***'"),
+    (f'aws_access_key_id="{SECRET}" aws_secret_access_key={SECRET}', 'aws_access_key_id="***"'),
+    (f'{{"access_id": "{SECRET}", "secret_key": "{SECRET}"}}', '"access_id": "***"'),
+])
+def test_mask_cloud_keys_and_pipeline_credentials(text: str, kept: str) -> None:
+    out = history_store.mask_secrets(text)
+    assert SECRET not in out and SECRET[:3] + "x" not in out and kept in out, out
+
+
+def test_mask_keeps_the_rest_of_a_pipeline() -> None:
+    sql = """CREATE PIPELINE p AS LOAD DATA S3 'b/x' CONFIG '{"region": "us-east-1"}' CREDENTIALS '{"aws_access_key_id": "AKIAX"}' INTO TABLE t"""
+    out = history_store.mask_secrets(sql)
+    assert out == sql.replace('"AKIAX"', '"***"')
+    assert history_store.mask_secrets(out) == out  # masking twice changes nothing
+
+
 def test_mask_leaves_other_sql_alone() -> None:
     for sql in ("select password_hash from t where x = 1", "SELECT * FROM CARS", None, ""):
         assert history_store.mask_secrets(sql) == sql
