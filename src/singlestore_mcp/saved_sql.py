@@ -172,18 +172,30 @@ def _q(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------------ the capture
 
+# The plan cache on the aggregators: counters only before and after (Zeus, 1,550 plans: 0.3 s; with the query text
+# 2-4 s, which would hold up every captured SAS run), the text only of plans run in the period (~0.5 s).
 _PLAN_SQL = (
-    "SELECT p.NODE_ID, p.PLAN_ID, p.DATABASE_NAME, p.QUERY_TEXT, p.COMMITS + p.ROLLBACKS AS RUNS, p.ROLLBACKS,"
-    " p.EXECUTION_TIME, p.ROWCOUNT FROM information_schema.MV_PLANCACHE p"
+    "SELECT p.NODE_ID, p.PLAN_ID, p.COMMITS + p.ROLLBACKS AS RUNS, p.ROLLBACKS, p.EXECUTION_TIME"
+    " FROM information_schema.MV_PLANCACHE p"
     " JOIN information_schema.MV_NODES n ON n.ID = p.NODE_ID WHERE n.TYPE <> 'LEAF'"
 )
+_PLAN_TEXT_SQL = (
+    "SELECT p.NODE_ID, p.PLAN_ID, p.DATABASE_NAME, p.QUERY_TEXT FROM information_schema.MV_PLANCACHE p"
+    " JOIN information_schema.MV_NODES n ON n.ID = p.NODE_ID WHERE n.TYPE <> 'LEAF'"
+    " AND p.LAST_EXECUTED >= %s - INTERVAL 2 SECOND"
+)
+_CLOCK_SQL = "SELECT NOW(6) AS now"
+# SingleStore's own distributed parts of a query (e.g. of the plan cache read itself), and the capture's clock (the
+# plan cache keeps the text without the marker comment): not statements anyone else sent.
+_INTERNAL = ("SELECT SQL_NO_LOGGING", "SELECT WITH(binary_serialization", _CLOCK_SQL)
 _PROC_SQL = (
     "SELECT ID, USER, DB, INFO FROM information_schema.MV_PROCESSLIST"
     " WHERE COMMAND <> 'Sleep' AND USER <> 'distributed' AND INFO IS NOT NULL"
 )
 _EVENTS_SQL = (
-    "SELECT TIME, DETAILS::%%duration_ms AS ms, DETAILS::$user_name AS user, DETAILS::$context_database AS db,"
-    " DETAILS::%%success AS ok, DETAILS::$error_code AS error_code, DETAILS::$query_text AS sql"
+    # (Aliases quoted: SQL is a reserved word in SingleStore – "AS sql" is a syntax error.)
+    "SELECT TIME, DETAILS::%%duration_ms AS `ms`, DETAILS::$user_name AS `user`, DETAILS::$context_database AS `db`,"
+    " DETAILS::%%success AS `ok`, DETAILS::$error_code AS `error_code`, DETAILS::$query_text AS `sql`"
     " FROM information_schema.MV_TRACE_EVENTS WHERE EVENT_TYPE = 'Query_completion' AND TIME >= %s"
     " ORDER BY TIME LIMIT %s"
 )
@@ -191,6 +203,10 @@ _EVENTS_SQL = (
 
 def _plans() -> dict[tuple[int, int], dict[str, Any]]:
     return {(int(r["NODE_ID"]), int(r["PLAN_ID"])): r for r in _q(_PLAN_SQL)}
+
+
+def _plan_texts(since: Any) -> dict[tuple[int, int], dict[str, Any]]:
+    return {(int(r["NODE_ID"]), int(r["PLAN_ID"])): r for r in _q(_PLAN_TEXT_SQL, (since,))}
 
 
 class Window:
@@ -210,7 +226,7 @@ class Window:
         # The clock and the plan cache at the same moment (two round trips at once over a ~120 ms link).
         from .db import db
 
-        now, self.before = db.parallel(lambda: _q("SELECT NOW(6) AS now")[0]["now"], _plans)
+        now, self.before = db.parallel(lambda: _q(_CLOCK_SQL)[0]["now"], _plans)
         self.t0 = now
         self.started = time.time()
         if sample_in_background:
@@ -246,7 +262,15 @@ class Window:
         if self._thread is not None:
             self._thread.join(SAMPLE_EVERY_S + 30)
         ended = time.time()
-        after, events = db.parallel(_plans, lambda: _q(_EVENTS_SQL, (self.t0, MAX_RUNS)))
+        after, texts, events = db.parallel(_plans, lambda: _plan_texts(self.t0),
+                                           lambda: _q(_EVENTS_SQL, (self.t0, MAX_RUNS)))
+        ran = [k for k, r in after.items() if int(r["RUNS"] or 0) > int((self.before.get(k) or {}).get("RUNS") or 0)]
+        if any(k not in texts for k in ran):  # ran while the text was read (it was read alongside): once more
+            texts.update(_plan_texts(self.t0))
+        for k, r in after.items():
+            t = texts.get(k)
+            if t is not None:
+                r.update(DATABASE_NAME=t["DATABASE_NAME"], QUERY_TEXT=t["QUERY_TEXT"])
         return {**summarize(self.before, after, events, list(self.seen.values())),
                 "seconds": round(ended - self.started, 1), "runs_limited": len(events) >= MAX_RUNS}
 
@@ -262,8 +286,11 @@ def summarize(before: dict, after: dict, events: list[dict[str, Any]], seen_list
             continue
         ms = float(r["EXECUTION_TIME"] or 0) - (float(b["EXECUTION_TIME"] or 0) if b else 0)
         failed = int(r["ROLLBACKS"] or 0) - (int(b["ROLLBACKS"] or 0) if b else 0)
+        if "QUERY_TEXT" not in r:  # ran, but its text wasn't read (evicted, or re-planned meanwhile)
+            r = {**r, "QUERY_TEXT": f"(plan {r['PLAN_ID']} on node {r['NODE_ID']}: its text is no longer in the plan cache)",
+                 "DATABASE_NAME": None}
         sql, database = r["QUERY_TEXT"] or "", r["DATABASE_NAME"] or None
-        if MARKER in sql or sql.startswith("SELECT SQL_NO_LOGGING"):
+        if MARKER in sql or sql.startswith(_INTERNAL):
             continue
         stmt = key_of(sql, database, parameterized=True)
         s = stmts.setdefault(stmt, {"stmt": stmt, "sql": sql[:MAX_SQL], "database": database, "runs": 0, "failed": 0,

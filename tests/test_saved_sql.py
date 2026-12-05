@@ -53,6 +53,11 @@ class FakeCluster:
         self.reads = 0
 
     def q(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        if "MV_PLANCACHE" in sql and "LAST_EXECUTED" in sql:  # the text of the plans run in the period (not plan 11)
+            rows = [{k: r[k] for k in ("NODE_ID", "PLAN_ID", "DATABASE_NAME", "QUERY_TEXT")} for r in self.plans if r["PLAN_ID"] != 11]
+            return rows + [{"NODE_ID": 1, "PLAN_ID": 12, "DATABASE_NAME": "", "QUERY_TEXT": "UPDATE SASDP.u SET v = @"},
+                           {"NODE_ID": 1, "PLAN_ID": 13, "DATABASE_NAME": "",
+                            "QUERY_TEXT": "SELECT WITH(binary_serialization=1) `_MV_PLANCACHE_1`.`NODE_ID` FROM x"}]
         if "MV_PLANCACHE" in sql:
             self.reads += 1
             rows = [dict(r) for r in self.plans]
@@ -60,7 +65,10 @@ class FakeCluster:
                 rows[0].update(RUNS=8, EXECUTION_TIME=56.0)
                 rows.append({"NODE_ID": 1, "PLAN_ID": 12, "DATABASE_NAME": "", "QUERY_TEXT": "UPDATE SASDP.u SET v = @", "RUNS": 2,
                              "ROLLBACKS": 1, "EXECUTION_TIME": 4.0, "ROWCOUNT": 2})
-            return rows
+                # SingleStore's own distributed part of the plan cache read: never listed.
+                rows.append({"NODE_ID": 1, "PLAN_ID": 13, "RUNS": 1, "ROLLBACKS": 0, "EXECUTION_TIME": 30.0})
+            # Counters only, as the real read (the text comes from the read of the plans run in the period).
+            return [{k: v for k, v in r.items() if k not in ("QUERY_TEXT", "DATABASE_NAME")} for r in rows]
         if "MV_PROCESSLIST" in sql:
             return [{"ID": 7, "USER": "sas", "DB": "SASDP", "INFO": "SELECT a FROM t WHERE id = 99"}]
         if "MV_TRACE_EVENTS" in sql:

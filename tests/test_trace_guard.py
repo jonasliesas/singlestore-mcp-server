@@ -167,3 +167,9 @@ def test_the_trace_is_created_again_only_from_known_options_and_plain_values() -
     assert trace_guard.create_sql(cfg) == ("CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 1000,"
                                            " Trace_all_failed_executions = on, Enhanced_stats_collection = lite)")
     assert trace_guard.create_sql({"Query_text": "on); DROP DATABASE x; --"}) == "CREATE EVENT TRACE Query_completion"
+    # As MV_TRACE_EVENTS_STATUS reports it on Zeus (9.0): switches as 1 / 0.
+    zeus = {"Duration_threshold_ms": 1000, "Enhanced_stats_collection": "OFF", "Query_text": 1, "Trace_all_failed_executions": 1}
+    assert trace_guard._restorable(zeus) is None and not trace_guard.is_full(True, zeus)
+    assert trace_guard.create_sql(zeus) == ("CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 1000,"
+                                            " Trace_all_failed_executions = on, Enhanced_stats_collection = off)")
+    assert trace_guard.is_full(True, {**zeus, "Duration_threshold_ms": 0})

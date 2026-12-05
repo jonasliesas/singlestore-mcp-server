@@ -102,12 +102,18 @@ def _option(key: str, value: Any) -> str | None:
     """``key = value`` for CREATE EVENT TRACE, only for known options and plain values (never raw text)."""
     if key not in OPTIONS or value is None:
         return None
+    # MV_TRACE_EVENTS_STATUS reports switches as 1 / 0 (Zeus, 9.0: "Query_text": 1); written back as on / off.
+    switch = not key.endswith("_ms")
     if isinstance(value, bool):
         return f"{key} = {'on' if value else 'off'}"
     if isinstance(value, (int, float)):
+        if switch:
+            return f"{key} = {'on' if value else 'off'}" if value in (0, 1) else None
         return f"{key} = {int(value)}"
     text = str(value).strip()
     if re.fullmatch(r"\d+", text):
+        if switch:
+            return f"{key} = {'on' if int(text) else 'off'}" if int(text) in (0, 1) else None
         return f"{key} = {int(text)}"
     if re.fullmatch(r"[A-Za-z]+", text):
         return f"{key} = {text.lower()}"
