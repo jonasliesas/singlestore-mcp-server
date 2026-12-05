@@ -84,7 +84,7 @@ function alertItem(a) {
   const go = (view) => (S2.embedded() ? h("button", { class: "s2-btn ghost", onclick: () => S2.openView(view) },
     view === "cluster" ? "Open Cluster Monitor" : view === "pipelines" ? "Open Pipelines" : "Open Query History") : null);
   const link = a.kind === "long_running" || a.kind === "memory" || a.kind === "disk" || a.kind === "node_offline" ? go("cluster")
-    : a.kind === "pipeline" || a.kind === "pipeline_state" ? go("pipelines") : a.kind === "slow_query" || a.kind === "failed_query" ? go("history") : null;
+    : a.kind === "pipeline" || a.kind === "pipeline_state" ? go("pipelines") : a.kind === "slow_query" || a.kind === "failed_query" || a.kind === "saved_slower" ? go("history") : null;
   return h("div", { class: `al-item ${a.severity ?? "info"}${a.acked ? " acked" : ""}` },
     h("div", { class: "t" },
       h("span", { class: `s2-badge ${cls}` }, label), a.title,
@@ -150,7 +150,12 @@ function rulesPanel() {
       : "percent" in r ? [h("input", { class: "s2-input", type: "number", min: "1", max: "100", value: val(name, "percent"), "aria-label": `${r.label} (percent)`,
         onchange: (e) => set(name, "percent", Number(e.target.value)) }), "%"]
       : "days" in r ? [h("input", { class: "s2-input", type: "number", min: "1", max: "365", value: val(name, "days"), "aria-label": `${r.label} (days)`,
-        onchange: (e) => set(name, "days", Number(e.target.value)) }), "days"] : null));
+        onchange: (e) => set(name, "days", Number(e.target.value)) }), "days"]
+      : "factor" in r ? [h("input", { class: "s2-input", type: "number", min: "1.1", max: "100", step: "0.5", value: val(name, "factor"), "aria-label": `${r.label} (times)`,
+        onchange: (e) => set(name, "factor", Number(e.target.value)) }), "×, at least",
+        h("input", { class: "s2-input", type: "number", min: "1", value: val(name, "min_runs"), "aria-label": `${r.label} (minimum recent runs)`,
+          title: "Recent runs (last 15 minutes) needed before the average counts",
+          onchange: (e) => set(name, "min_runs", Number(e.target.value)) }), "runs"] : null));
   const interval = state.draftSettings?.interval_s ?? d.settings.interval_s;
   return h("section", { class: "s2-card al-rules", "aria-label": "Alert rules" },
     h("h2", {}, "Rules"),
@@ -167,6 +172,8 @@ function rulesPanel() {
       h("button", { id: "al-save", class: "s2-btn primary", disabled: state.saving || !dirty(), onclick: saveRules }, "Save rules"),
       h("button", { class: "s2-btn ghost", disabled: !dirty(), onclick: () => { state.draft = {}; state.draftSettings = null; render(); } }, "Discard")),
     h("div", { class: "al-note" },
+      d.status.by_collector ? "On the Studio server the collector checks every user's rules once per interval (read-only queries with its service account) and keeps your alerts with your thresholds; " +
+        "query alerts show only your SingleStore user's queries unless you are in the monitor group. " :
       "The server checks the cluster in the background while it runs (read-only queries on information_schema, a few in parallel). ",
       "A long-running query or a full disk stays one alert (first / last seen, count) until it ends. Rules and history are kept in alerts.json in the server's data folder."));
 }
@@ -195,7 +202,8 @@ function render() {
         h("h1", { class: "s2-title" }, "Alerts"),
         h("div", { class: "s2-subtitle" },
           `${fmt.number(d.unacknowledged)} unacknowledged · ${fmt.number(d.active)} active · checked every ${d.settings.interval_s} s` +
-          (st.last_check ? ` · last check ${ago(st.last_check)} (${st.last_seconds} s)` : st.running ? " · first check shortly" : " · checker not running in this server"))),
+          (st.last_check ? ` · last check ${ago(st.last_check)}${st.last_seconds != null && !st.by_collector ? ` (${st.last_seconds} s)` : ""}` : st.running ? " · first check shortly" : " · checker not running in this server") +
+          (st.by_collector ? " · checked by the Studio server for every user" : ""))),
       h("span", { class: "s2-spacer" }),
       h("button", { class: "s2-btn", disabled: state.busy, onclick: () => act("alerts_check_now", {}, "Checked") }, state.busy ? h("span", { class: "s2-spinner" }) : null, "Check now"),
       S2.openInBrowserButton("alerts", () => ({})),

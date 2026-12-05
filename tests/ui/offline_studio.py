@@ -61,11 +61,11 @@ class FakeCluster:
         self.reads = 0
 
     def q(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        if "MV_PLANCACHE" in sql and "LAST_EXECUTED" in sql:  # the text of the plans run in the period
+        if "MV_PLANCACHE" in sql and ("LAST_EXECUTED" in sql or "PLAN_ID IN" in sql):  # the text of plans that ran
             return [{"NODE_ID": 1, "PLAN_ID": 10, "DATABASE_NAME": "SASDP", "QUERY_TEXT": "SELECT a FROM fast WHERE id = @"}]
         if "MV_PLANCACHE" in sql:
             self.reads += 1
-            runs = 5 if self.reads % 2 else 8
+            runs = 2 + 3 * self.reads  # 3 more runs at every read (a capture's before / live / after)
             return [{"NODE_ID": 1, "PLAN_ID": 10, "DATABASE_NAME": "SASDP", "QUERY_TEXT": "SELECT a FROM fast WHERE id = @",
                      "RUNS": runs, "ROLLBACKS": 0, "EXECUTION_TIME": runs * 2.0, "ROWCOUNT": runs}]
         if "MV_PROCESSLIST" in sql:

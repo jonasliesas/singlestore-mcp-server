@@ -64,6 +64,11 @@
   .qh-test { border: 1px solid var(--s2-border-2); border-radius: var(--s2-radius-sm); margin-bottom: 6px; }
   .qh-test-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; flex-wrap: wrap; }
   .qh-test-body { padding: 0 10px 8px; }
+  .qh-better { color: var(--s2-ok, #1a7f37); font-weight: 600; }
+  .qh-worse { color: var(--s2-err, #cf222e); font-weight: 600; }
+  .qh-compare { margin-bottom: 10px; }
+  .qh-compare select { max-width: 260px; }
+  .qh-live { margin-top: 8px; }
   .qh-row-detail td { background: var(--s2-bg-2); white-space: normal !important; }
   .qh-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--s2-border-2); margin: 2px 0 10px; }
   .qh-tabs button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--s2-text-2); font-size: var(--s2-fs-sm, 13px);
@@ -233,7 +238,9 @@ const state = {
   saved: new Set(),      // statement keys of the saved statements (★)
   savedOnly: false,      // the list shows only saved statements
   savedTab: { loading: false, error: null, data: null, capture: null, tests: {}, openTest: null, openRows: new Set(), confirmDelete: null,
-    confirmRemove: null, openDetails: {}, pollTimer: null, pollErrors: 0, pollError: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false } },
+    confirmRemove: null, openDetails: {}, pollTimer: null, pollErrors: 0, pollError: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false, viyaUser: "" },
+    sasRuns: [],           // SAS runs being captured in the SQL Editor now (with their top statements so far)
+    cmp: { before: "", after: "", data: null, loading: false, error: null } },  // "Compare two tests"
 };
 try { state.group = localStorage.getItem("qh-group") !== "0"; state.plansOn = localStorage.getItem("qh-plans") === "1"; } catch {}
 
@@ -1283,13 +1290,16 @@ async function loadSaved() {
     s.error = null;
     setSavedKeys(s.data.keys);
     s.capture = s.data.capture;
-    if (busyCapture(s.capture)) pollCapture();
+    s.sasRuns = s.data.sas_runs ?? [];
+    if (busyCapture(s.capture) || s.sasRuns.length) pollCapture();
   } catch (e) { s.error = e; }
   finally { s.loading = false; if (state.tab === "saved") render(); }  // (the tab's label counts the saved too)
 }
 
-// Every 2 s while a test runs and the Saved tab shows; it pauses while the tab (or the view) is hidden and goes on
-// when it shows again (setTab -> loadSaved, "s2:visible"). Failed reads back off to 30 s and, after a few, say so.
+// Every 2 s while a test (or a SAS run's capture in the SQL Editor) runs and the Saved tab shows; it pauses while the
+// tab (or the view) is hidden and goes on when it shows again (setTab -> loadSaved, "s2:visible"). Failed reads back
+// off to 30 s and, after a few, say so. The top statements so far come with the status: the capture reads the plan
+// cache's counters itself every ~10 s, so this poll adds no cluster reads.
 function pollCapture(delay = 2000) {
   const s = state.savedTab;
   clearTimeout(s.pollTimer);
@@ -1299,13 +1309,15 @@ function pollCapture(delay = 2000) {
     try {
       const r = await S2.callTool("capture_status", {});
       s.pollErrors = 0; s.pollError = null;
-      const was = s.capture;
+      const wasBusy = busyCapture(s.capture);
       s.capture = r.capture;
+      s.sasRuns = r.sas_runs ?? [];
       if (busyCapture(s.capture)) { pollCapture(); }
       else {
-        if (s.capture?.state === "done") { s.openTest = s.capture.id; S2.toast(`Test «${s.capture.name}» saved`, "ok"); }
-        if (s.capture?.state === "failed") S2.toast(`The test failed: ${s.capture.error}`, "err");
-        if (was) { await loadSaved(); if (s.openTest) loadTest(s.openTest); return; }
+        if (wasBusy && s.capture?.state === "done") { s.openTest = s.capture.id; S2.toast(`Test «${s.capture.name}» saved`, "ok"); }
+        if (wasBusy && s.capture?.state === "failed") S2.toast(`The test failed: ${s.capture.error}`, "err");
+        if (wasBusy) { await loadSaved(); if (s.openTest) loadTest(s.openTest); return; }
+        if (s.sasRuns.length) pollCapture();
       }
     } catch (e) {
       s.pollErrors += 1;
@@ -1317,7 +1329,7 @@ function pollCapture(delay = 2000) {
 }
 window.addEventListener("s2:visible", () => {
   const s = state.savedTab;
-  if (state.tab === "saved" && busyCapture(s.capture) && !s.pollTimer) pollCapture(0);
+  if (state.tab === "saved" && (busyCapture(s.capture) || s.sasRuns.length) && !s.pollTimer) pollCapture(0);
 });
 
 async function startCapture() {
@@ -1328,7 +1340,7 @@ async function startCapture() {
   f.starting = true;
   renderSaved();
   try {
-    s.capture = await S2.callTool("capture_start", { name: f.name, seconds: f.seconds, full_text: f.full });
+    s.capture = await S2.callTool("capture_start", { name: f.name, seconds: f.seconds, full_text: f.full, viya_user: f.viyaUser.trim() });
     f.name = "";
     pollCapture();
   } catch (e) { S2.toast(`Couldn't start the test: ${e.message ?? e}`, "err"); }
@@ -1336,7 +1348,7 @@ async function startCapture() {
 }
 
 async function stopCapture() {
-  try { await S2.callTool("capture_stop", {}); } catch (e) { S2.toast(String(e.message ?? e), "err"); }
+  try { await S2.callTool("capture_stop", { id: state.savedTab.capture?.id ?? "" }); } catch (e) { S2.toast(String(e.message ?? e), "err"); }
 }
 
 async function loadTest(id) {
@@ -1377,11 +1389,13 @@ function captureCard() {
       h("div", { class: "qh-capture-run" }, h("span", { class: "s2-spinner" }),
         c.state === "starting" ? ` Starting «${c.name}»${c.full_text ? " (setting the event trace to 0 ms)" : ""}…`
           : c.state === "finishing" ? ` Finishing «${c.name}»: reading the plan cache and the runs${c.full_text ? ", then setting the event trace back" : ""}…`
-          : ` Capturing «${c.name}»: ${fmt.duration(c.left_s)} left · ${fmt.number(c.seen)} statements seen running so far`,
+          : ` Capturing «${c.name}»: ${fmt.duration(c.left_s)} left · ${fmt.number(c.seen)} statements seen running so far` +
+            (c.viya_user ? ` · SAS Viya user ${c.viya_user}: ${fmt.number(c.viya_events ?? 0)} CAS action / audit events` : ""),
         c.state === "capturing" ? h("button", { class: "s2-btn", onclick: stopCapture }, "Stop now") : null),
       s.pollError ? h("div", { class: "s2-error", style: { marginTop: "8px" } },
         `Couldn't read the test's status (${s.pollError.message ?? s.pollError}); trying again every ${Math.round(Math.min(30000, 2000 * 2 ** s.pollErrors) / 1000)} s.`) : null,
-      h("p", { class: "s2-small s2-faint" }, "Run what you want to capture now (SAS jobs, reports, the application). The test is saved here when it ends, also if you close this window."));
+      h("p", { class: "s2-small s2-faint" }, "Run what you want to capture now (SAS jobs, reports, the application). The test is saved here when it ends, also if you close this window."),
+      liveTop(c.live, "capture"));
   }
   const durations = DURATIONS.filter(([v]) => !f.full || v <= full);
   if (f.full && f.seconds > full) f.seconds = full;
@@ -1395,6 +1409,8 @@ function captureCard() {
       h("span", { class: "qh-field" }, "Duration",
         h("span", { class: "qh-seg", role: "group", "aria-label": "Duration" },
           durations.map(([v, label]) => h("button", { "aria-pressed": String(f.seconds === v), onclick: () => { f.seconds = v; renderSaved(); } }, label)))),
+      h("label", { class: "qh-field", title: "Also record this SAS Viya user's CAS actions (the CAS sessions list, every 2 s) and audit events (VA data queries, CAS tables), shown by time next to SingleStore's runs. Read-only; your SAS account must see other users' sessions (administrators do)." },
+        "SAS Viya user (optional)", h("input", { class: "s2-input", value: f.viyaUser, placeholder: "e.g. a VA user's id", "aria-label": "SAS Viya user", oninput: (e) => { f.viyaUser = e.target.value; } })),
       h("label", { class: "qh-field", title: `Sets the cluster's Query_completion event trace to 0 ms for the test (at most ${fmt.duration(full)}) and back to its current settings afterwards. Needs ALTER EVENT TRACE.` },
         h("input", { type: "checkbox", checked: f.full, onchange: (e) => { f.full = e.target.checked; f.confirm = false; renderSaved(); } }),
         "Full text for every run"),
@@ -1407,6 +1423,122 @@ function captureCard() {
       h("div", { class: "qh-actions" },
         h("button", { class: "s2-btn primary", onclick: startCapture }, "Start with full text"),
         h("button", { class: "s2-btn", onclick: () => { f.confirm = false; renderSaved(); } }, "Cancel"))) : null);
+}
+
+// The top statements so far of a running capture (by time in the capture; from the plan cache's counters, read by
+// the capture every ~10 s) and what the process list saw running most.
+function liveTop(live, key) {
+  if (!live) return h("div", { class: "s2-small s2-faint qh-live" }, "The top statements so far show after a few seconds.");
+  const stmts = live.statements ?? [], running = live.running ?? [];
+  return h("div", { class: "qh-live" },
+    h("h3", { class: "qh-h3" }, `Top statements so far (${fmt.number(live.plans_ran ?? 0)} plans ran · as of ${new Date(live.at * 1000).toLocaleTimeString()})`),
+    stmts.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "300px" } }, h("table", { class: "s2-table qh-table", "aria-label": "Top statements so far" },
+      h("thead", {}, h("tr", {}, ["Runs", "Avg", "Total", "Database", "SQL"].map((c) => h("th", { class: ["Runs", "Avg", "Total"].includes(c) ? "num" : "" }, c)))),
+      h("tbody", {}, stmts.map((x) => h("tr", {},
+        h("td", { class: "num" }, fmt.number(x.runs), x.failed ? h("span", { class: "qh-sub" }, `${fmt.number(x.failed)} failed`) : null),
+        h("td", { class: "num" }, x.avg_ms != null ? secs(x.avg_ms) : "–"),
+        h("td", { class: "num" }, secs(x.total_ms ?? 0)),
+        h("td", { class: x.database ? "" : "null" }, x.database ?? "–"),
+        h("td", { class: "sql", title: x.sql }, star(x.stmt), x.sql))))))
+      : h("div", { class: "s2-small s2-muted" }, "No statements ran yet."),
+    running.length ? keptDetails(`live:${key}:running`, false,
+      h("summary", {}, `Seen running (process list, once a second): ${fmt.number(running.length)}`),
+      h("div", { class: "s2-table-wrap", style: { maxHeight: "220px" } }, h("table", { class: "s2-table qh-table" },
+        h("thead", {}, h("tr", {}, ["Seen", "User", "Database", "SQL"].map((c) => h("th", { class: c === "Seen" ? "num" : "" }, c)))),
+        h("tbody", {}, running.map((x) => h("tr", {},
+          h("td", { class: "num", title: "Samples (about seconds) it was seen running" }, `${fmt.number(x.times)}×`),
+          h("td", {}, x.user ?? "–"), h("td", { class: x.database ? "" : "null" }, x.database ?? "–"),
+          h("td", { class: "sql", title: x.sql }, x.sql))))))) : null);
+}
+
+// SAS runs being captured in the SQL Editor right now (this Studio): their top statements so far.
+function sasRunsCard() {
+  const runs = state.savedTab.sasRuns ?? [];
+  if (!runs.length) return null;
+  return h("section", { class: "s2-card qh-capture", "aria-label": "SAS runs being captured" },
+    h("h2", {}, `SAS run${runs.length === 1 ? "" : "s"} being captured (SQL Editor)`),
+    runs.map((r) => h("div", {},
+      h("div", { class: "qh-capture-run" }, h("span", { class: "s2-spinner" }),
+        ` ${r.name}: running ${fmt.duration(r.seconds)} · ${fmt.number(r.seen)} statements seen running so far`),
+      liveTop(r.live, r.id))),
+    h("p", { class: "s2-small s2-faint" }, "When the run ends, the SQL Editor's SingleStore tab shows the whole capture (Save as test keeps it here)."));
+}
+
+// ---------------------------------------------------------------- compare two tests
+const cmpCls = (v) => (v == null ? "" : v <= -5 ? "qh-better" : v >= 5 ? "qh-worse" : "");
+const cmpPct = (v) => (v == null ? "–" : `${v > 0 ? "+" : ""}${fmt.number(v, 1)}%`);
+
+async function runCompare() {
+  const c = state.savedTab.cmp;
+  if (!c.before || !c.after || c.before === c.after) return;
+  c.loading = true; c.error = null;
+  renderSaved();
+  try { c.data = await S2.callTool("saved_sql_compare", { before: c.before, after: c.after }); }
+  catch (e) { c.error = e; c.data = null; }
+  c.loading = false;
+  renderSaved();
+}
+
+// The comparison as CSV (BOM: Excel reads UTF-8); the Studio's own only when they're shown.
+function compareCsv(d) {
+  const q = (v) => { const x = v == null ? "" : String(v); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const rows = (d.statements ?? []).filter((x) => showOwn() || !x.own).map((x) => [
+    x.only ?? "both", x.before?.runs, x.after?.runs, x.before?.avg_ms, x.after?.avg_ms, x.avg_change_pct,
+    x.before?.total_ms, x.after?.total_ms, x.total_change_pct, x.database ?? "", x.sql].map(q).join(","));
+  return "﻿" + ["in,runs_before,runs_after,avg_ms_before,avg_ms_after,avg_change_pct,total_ms_before,total_ms_after,total_change_pct,database,sql", ...rows].join("\r\n") + "\r\n";
+}
+
+function compareCard() {
+  const s = state.savedTab, c = s.cmp;
+  const tests = s.data?.tests ?? [];
+  if (tests.length < 2) return null;
+  if (c.before && !tests.some((t) => t.id === c.before)) c.before = "";
+  if (c.after && !tests.some((t) => t.id === c.after)) c.after = "";
+  // Default: the newest test against the one before it.
+  if (!c.before && !c.after) { c.after = tests[0].id; c.before = tests[1].id; }
+  const pick = (which, label) => {
+    const sel = h("select", { class: "s2-input", "aria-label": `${label} test`, onchange: (e) => { c[which] = e.target.value; c.data = null; renderSaved(); } },
+      tests.map((t) => h("option", { value: t.id }, `${t.name} · ${localWhen(t.started)}`)));
+    sel.value = c[which];
+    return h("label", { class: "qh-field" }, label, sel);
+  };
+  const d = c.data;
+  let table = null;
+  if (d) {
+    const list = (d.statements ?? []).filter((x) => showOwn() || !x.own);
+    const tt = d.totals;
+    const cell = (v, f) => h("td", { class: "num" }, v == null ? "–" : f(v));
+    table = [
+      h("div", { class: "s2-small", style: { margin: "6px 0" } },
+        `«${d.before.name}» ${fmt.number(tt.before.statements)} statements, ${fmt.number(tt.before.runs)} runs, ${secs(tt.before.total_ms)} → `,
+        `«${d.after.name}» ${fmt.number(tt.after.statements)} statements, ${fmt.number(tt.after.runs)} runs, ${secs(tt.after.total_ms)} `,
+        h("span", { class: cmpCls(tt.total_change_pct) }, cmpPct(tt.total_change_pct)),
+        ` · ${fmt.number(tt.matched)} in both, ${fmt.number(tt.only_before)} only before, ${fmt.number(tt.only_after)} only after`),
+      list.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "460px" } }, h("table", { class: "s2-table qh-table", "aria-label": "Test comparison" },
+        h("thead", {}, h("tr", {}, ["Runs before", "Runs after", "Avg before", "Avg after", "Avg Δ", "Total before", "Total after", "Total Δ", "Database", "SQL"]
+          .map((x) => h("th", { class: x === "Database" || x === "SQL" ? "" : "num" }, x)))),
+        h("tbody", {}, list.map((x) => h("tr", {},
+          cell(x.before?.runs, fmt.number), cell(x.after?.runs, fmt.number),
+          cell(x.before?.avg_ms, secs), cell(x.after?.avg_ms, secs),
+          h("td", { class: `num ${cmpCls(x.avg_change_pct)}` }, x.only ? h("span", { class: "s2-badge plain" }, `only ${x.only}`) : cmpPct(x.avg_change_pct)),
+          cell(x.before?.total_ms, secs), cell(x.after?.total_ms, secs),
+          h("td", { class: `num ${cmpCls(x.total_change_pct)}` }, x.only ? "" : cmpPct(x.total_change_pct)),
+          h("td", { class: x.database ? "" : "null" }, x.database ?? "–"),
+          h("td", { class: "sql", title: x.sql }, star(x.stmt), x.sql))))))
+        : h("div", { class: "s2-empty" }, "Neither test has statements to compare."),
+      h("div", { class: "qh-actions" },
+        h("button", { class: "s2-btn", title: "The comparison as CSV (runs, avg and total ms before / after, change in %, SQL)",
+          onclick: () => S2.download(`compare-${d.before.name}-vs-${d.after.name}`.replace(/[^\w.-]+/g, "_").slice(0, 60) + ".csv", compareCsv(d), "text/csv") }, "Export CSV"))];
+  }
+  return h("section", { class: "s2-card qh-compare", "aria-label": "Compare two tests" },
+    h("h2", { class: "qh-h3", style: { marginTop: "0" } }, "Compare two tests"),
+    h("div", { class: "qh-filters" }, pick("before", "Before"), pick("after", "After"),
+      h("button", { class: "s2-btn primary", disabled: c.loading || !c.before || !c.after || c.before === c.after, onclick: runCompare },
+        c.loading ? h("span", { class: "s2-spinner" }) : null, "Compare"),
+      c.before && c.before === c.after ? h("span", { class: "s2-small s2-muted" }, "Pick two different tests.") : null),
+    h("div", { class: "s2-small s2-faint" }, "Statement by statement, matched by the statement (values replaced). Avg Δ in green: at least 5% faster; red: at least 5% slower."),
+    c.error ? S2.errorBox(c.error) : null,
+    table);
 }
 
 // A <details> that stays open (or closed) across the tab's re-renders (the capture's poll re-renders every 2 s).
@@ -1449,6 +1581,31 @@ function testStatements(t) {
       h("thead", {}, h("tr", {}, ["Runs", "Avg", "Total", "Database", "SQL"].map((c) => h("th", { class: ["Runs", "Avg", "Total"].includes(c) ? "num" : "" }, c)))), body))
       : h("div", { class: "s2-empty" }, "No statements ran on the cluster during this test."),
   ];
+}
+
+// A test with a SAS Viya user: their CAS actions / audit events and SingleStore's runs on one clock. Rows in the
+// same second as a row of the other side are marked.
+function testTimeline(t) {
+  const rows = (t.timeline ?? []).filter((e) => e.side === "viya" || showOwn() || !e.own);
+  if (!t.viya) return null;
+  const secOf = (e) => Math.floor(e.at);
+  const sides = new Map();
+  for (const e of rows) { const k = secOf(e); sides.set(k, (sides.get(k) ?? new Set()).add(e.side)); }
+  const both = (e) => [secOf(e) - 1, secOf(e), secOf(e) + 1].some((k) => (sides.get(k)?.size ?? 0) > 1);
+  const when = (at) => { const d = new Date(at * 1000); return `${d.toLocaleTimeString()}.${String(d.getMilliseconds()).padStart(3, "0").slice(0, 1)}`; };
+  return keptDetails(`${t.id}:timeline`, true,
+    h("summary", {}, `By time: SAS Viya user ${t.viya.user} and SingleStore (${fmt.number(rows.length)} events)`),
+    h("div", { class: "s2-small s2-faint" }, "SAS Viya: the CAS sessions list every 2 s (the action running or last run, and how many ran) and the audit (VA data queries, CAS tables). ",
+      "SingleStore: the trace's runs (when they finished) and what the process list saw running. Rows within a second of the other side's are marked ◆."),
+    rows.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table", "aria-label": "By time" },
+      h("thead", {}, h("tr", {}, ["Time", "", "Side", "Source", "What", "Detail / SQL"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows.map((e) => h("tr", {},
+        h("td", { style: { whiteSpace: "nowrap" } }, when(e.at)),
+        h("td", { title: both(e) ? "Within a second of the other side" : "" }, both(e) ? "◆" : ""),
+        h("td", {}, h("span", { class: `s2-badge ${e.side === "viya" ? "info" : "plain"}` }, e.side === "viya" ? "SAS Viya" : "SingleStore")),
+        h("td", {}, e.source), h("td", {}, e.what),
+        h("td", { class: e.sql ? "sql" : "", title: e.sql ?? e.detail ?? "" }, e.sql ? `${e.detail}: ${e.sql}` : (e.detail ?? "")))))))
+      : h("div", { class: "s2-empty" }, "Nothing was recorded on either side."));
 }
 
 function testRuns(t) {
@@ -1527,6 +1684,7 @@ function testBlock(sum) {
         : t?.data ? [
           ...(t.data.notes ?? []).map((n) => h("div", { class: "s2-small s2-faint" }, n)),
           ...testStatements(t.data),
+          testTimeline(t.data),
           testRuns(t.data),
           h("div", { class: "qh-actions" },
             h("button", { class: "s2-btn", onclick: () => copy((t.data.statements ?? []).filter((x) => showOwn() || !x.own).map((x) => `${(x.example ?? x.sql).trim().replace(/;?$/, ";")}`).join("\n\n")) }, "Copy all statements"),
@@ -1594,7 +1752,9 @@ function renderSaved() {
         loadSaved();
       } }, "Set it back now")) : null,
     captureCard(),
+    sasRunsCard(),
     h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
+    compareCard(),
     (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),
     h("h2", { class: "qh-h2" }, `Saved statements (${(d.items ?? []).length})`),
     savedItems());

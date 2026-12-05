@@ -1108,7 +1108,7 @@ the exact `jwks_endpoint`, `jwks_username_field` and user the cluster needs.
 | **Security** `security(tab?)` | Users with risk flags, effective privileges with the reason for each, "who can access …", resource pools and the workload manager queue, audit log settings. Changes (users, grants, roles, groups, pools) only in the view, each previewed and confirmed, or written to a SQL script for a DBA. See [Security](#security). |
 | **Config** `cluster_config(search?, changed_only?)` | Every engine variable per node, with the documented default; filter on changed from default / differs between nodes. See [Config](#config). |
 | **Clean up** `cleanup_work_tables()` | Finds the work tables SAS jobs leave behind (`_dm…` Data Management, `_flw…` flow, `SASTMP…` / `_tmp…` temp tables) in every non-system database: rows, size, created, created by, age, last use and dependent views. Select tables, confirm, and they're dropped one at a time, with a dry-run mode and a log. The **🧹 Clean up** button in the Schema Explorer's header. |
-| **Query History** `query_history(min_seconds=1, hours?, tab?)` | Every finished query the cluster traced: when, how long, user, database, rows, success / error, and a probable **Source** (SAS CAS, SAS in-database). Filter on runtime (1 s and up), period, user, database, status, type, source and text; sort by time, duration or rows. Repeated statements are grouped; statements only in the plan cache can be added. Select a query for its full SQL and **Get tuning recommendations** (plan tree, statistics, SAS EP card). Tabs **Queries**, **Trends**, **Usage**, **Advisor** and **★ Saved**. **☆ Save** in a query's details (also from the Cluster Monitor) keeps the statement: it is starred ★ on every run of it (other values too), and **★ Saved only** shows just those. The **Saved** tab lists them, and runs **test captures**: every statement that runs on the cluster during a short period (30 s to 30 min), also the fastest, from the plan cache before and after, the process list each second and the trace's runs; each test is kept with its statements (runs, time, full text where seen) to copy or save, **Export CSV**, or **→ Workload**: a new workload of its reads at the rates they ran (runs per minute), to replay and Compare (writes, the Studio's own queries and texts known only with `^` placeholders are left out, with the reason). **Full text for every run** sets the Query_completion event trace to 0 ms for the test (at most 5 min, asks first, needs ALTER EVENT TRACE) and back to its settings afterwards, also after a crash (at the desktop Studio's next start, before the next full-text test, or with **Set it back now**). One guard (`trace_guard.py`) handles every change of the trace, also a workload's *trace every query*: a trace already at 0 ms is left alone, changes are never stacked, and it is set back only on the cluster it was changed on, never while that run is still going. A SAS run in the SQL Editor can be captured the same way (its **SingleStore** tab, **Save as test**). Its own **History** item in the workspace rail. |
+| **Query History** `query_history(min_seconds=1, hours?, tab?)` | Every finished query the cluster traced: when, how long, user, database, rows, success / error, and a probable **Source** (SAS CAS, SAS in-database). Filter on runtime (1 s and up), period, user, database, status, type, source and text; sort by time, duration or rows. Repeated statements are grouped; statements only in the plan cache can be added. Select a query for its full SQL and **Get tuning recommendations** (plan tree, statistics, SAS EP card). Tabs **Queries**, **Trends**, **Usage**, **Advisor** and **★ Saved**. **☆ Save** in a query's details (also from the Cluster Monitor) keeps the statement: it is starred ★ on every run of it (other values too), and **★ Saved only** shows just those. The **Saved** tab lists them, and runs **test captures**: every statement that runs on the cluster during a short period (30 s to 30 min), also the fastest, from the plan cache before and after, the process list each second and the trace's runs; each test is kept with its statements (runs, time, full text where seen) to copy or save, **Export CSV**, or **→ Workload**: a new workload of its reads at the rates they ran (runs per minute), to replay and Compare (writes, the Studio's own queries and texts known only with `^` placeholders are left out, with the reason). **Full text for every run** sets the Query_completion event trace to 0 ms for the test (at most 5 min, asks first, needs ALTER EVENT TRACE) and back to its settings afterwards, also after a crash (at the desktop Studio's next start, before the next full-text test, or with **Set it back now**). One guard (`trace_guard.py`) handles every change of the trace, also a workload's *trace every query*: a trace already at 0 ms is left alone, changes are never stacked, and it is set back only on the cluster it was changed on, never while that run is still going. A SAS run in the SQL Editor can be captured the same way (its **SingleStore** tab, **Save as test**). While a test (or a SAS run's capture in this Studio) runs, the Saved tab shows its **top statements so far** (runs, avg, total; refreshed about every 10 s from the plan cache's counters, the capture's own read: the 2 s poll adds no cluster reads, and only the text of new top plans is read) and what the process list saw running most. **SAS Viya user (optional)**: also records that user's activity during the test, read-only: their CAS sessions every 2 s (how many actions ran, the action running) and the audit service's entries (VA data queries, CAS table create / drop / promote), shown under **By time** next to SingleStore's traced runs and process-list sightings on one clock, rows within a second of the other side marked ◆ (your SAS account must see other users' CAS sessions: administrators do). **Compare two tests** (with two or more tests): before / after, statement by statement, matched by the statement (values replaced): runs, avg and total before and after with the change in % (green ≥ 5 % faster, red ≥ 5 % slower), statements only one test ran, totals, and **Export CSV**. Its own **History** item in the workspace rail. |
 | **Alerts** `alerts()` | Alerts the server raises while it watches the cluster in the background: queries running too long, slow or failed queries, failed pipeline batches and pipeline errors, node memory and disk over a threshold, nodes not online. Edit the rules, acknowledge, clear. Its own **Alerts** item in the workspace rail, with a red badge counting the unacknowledged alerts. |
 | **Workload** `workload(name?)` | Saved sets of SQL statements, each with how often it runs, replayed against the cluster with N connections for a set time; live throughput and latency, then compare two runs statement by statement (e.g. before and after a new sort key or index). Its own **Workload** item in the workspace rail. |
 | **Query Grid** `query_grid(sql, database?, max_rows=1000)` | Read-only results as a sortable, filterable grid with CSV export; the SQL can be edited and re-run. Writes are refused. Reading stops after `max_rows` (+1 to flag the cut), also when the SQL has a bigger `LIMIT`. |
@@ -1752,6 +1752,7 @@ cluster" alert says so.
 | Node not online | `MV_NODES` | per node, active while not online |
 | Disk projected full within **14 days** | the Cluster Monitor's History (`metrics.db`, local, no cluster query) | per node, active while the projection holds |
 | Memory projected to reach `max_memory` within **3 days** | the same History | per node, active while the projection holds |
+| ★ Saved statement **3×** slower than its baseline (at least **5** recent runs) | `MV_PLANCACHE` counters (no text) between checks | per saved statement, active while its recent average stays that slow |
 
 The two trend rules fit a straight line through the last 24 hours of History
 samples (one a minute while a server runs) for each node's data mount and
@@ -1760,6 +1761,17 @@ R² ≥ 0.5), so a one-off spike or a load that goes up and down doesn't count;
 the alert says how much it grew per day and when it is full at that rate
 (critical when that is within 2 days, or a third of the rule's days). Without
 History (the sampler off, or less than 6 hours stored) they find nothing.
+
+The saved-statement rule watches the statements saved with ☆ Save (Query
+History → Saved): each check reads the plan cache's counters (one light read,
+no query text; the text only of plans that ran and aren't known yet, once) and
+keeps the runs and time of each saved statement over the last 15 minutes. With
+at least the rule's minimum runs it compares their average with the
+statement's baseline: its average when it was saved (from a test or the plan
+cache), else the plan cache's average before the runs watched. At the factor or
+more (and at least 10 ms slower) it raises an alert that stays active while the
+statement stays that slow (critical at three times the factor). The rule only
+reads the cluster when there are saved statements.
 
 Every rule can be switched off and its threshold changed in the view. An alert
 is kept once, with first / last seen and a count, so a long-running query or a
@@ -1772,7 +1784,23 @@ once.
 
 Rules, settings and alerts are stored in `~/.singlestore-mcp/alerts.json`
 (shared by the server Claude starts and the desktop workspace; a change in one
-is picked up by the other). `SINGLESTORE_MCP_ALERTS=0` turns the background
+is picked up by the other; they take turns, so the cluster is checked once per
+interval).
+
+*Server version (with the Studio repository's collector):* the checks run once,
+in the collector, for every user, not in each user's Studio. A Studio tells the
+collector its user (SAS user, monitor group / admin from the hub's token, and
+the SingleStore user its connection signs in as); the collector runs everyone's
+rules in one set of reads with its service account and writes each user's
+alerts into that user's own alerts.json with their own thresholds: queries only
+of their SingleStore user unless they are in the monitor group or Studio
+admins, pipelines only for those (the collector doesn't know other users'
+database grants), nodes, memory, disk, trends and their saved statements for
+everyone. The checks go on while the user's Studio is stopped. **Check now**
+asks the collector and waits for its check. A Studio connected to another
+cluster checks it itself as before, and a Studio whose collector hasn't checked
+for about three intervals (stopped) checks itself until it is back. The desktop
+and Claude's server are unchanged. `SINGLESTORE_MCP_ALERTS=0` turns the background
 checks off. The Cluster Monitor's metrics history has its own switch,
 `SINGLESTORE_MCP_METRICS=0`.
 

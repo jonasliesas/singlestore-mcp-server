@@ -18,6 +18,9 @@ from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
 URI = "ui://singlestore/alerts.html"
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
+# Not sent again by the browser host after a reconnect: "acknowledge all" / "clear" repeated later would also take
+# alerts raised meanwhile.
+LOCAL_ONCE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
 
 register_app(
     URI,
@@ -40,7 +43,8 @@ def _summary(st: dict[str, Any]) -> str:
 def alerts() -> CallToolResult:
     """Open the Alerts view: alerts the server raised while watching the SingleStore cluster in the background
     (queries running too long, slow or failed queries, failed pipeline batches / pipeline errors, node memory
-    and disk thresholds, nodes not online, disk / memory projected full from the History trend), with the rules to edit and acknowledge / clear buttons.
+    and disk thresholds, nodes not online, disk / memory projected full from the History trend, ★ saved statements
+    running X times slower than their baseline), with the rules to edit and acknowledge / clear buttons.
 
     The result includes ``browser_url``: post it as a clickable link right under the app.
     """
@@ -71,12 +75,12 @@ def alerts_badge() -> CallToolResult:
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
 def alerts_update(rules: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> CallToolResult:
-    """Change alert rules ({name: {enabled, seconds, percent, days}}) and settings ({interval_s, notify})."""
+    """Change alert rules ({name: {enabled, seconds, percent, days, factor, min_runs}}) and settings ({interval_s, notify})."""
     st = checker.update_rules(rules, settings)
     return tool_result("Alert rules saved.", st)
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_ONCE)
 def alerts_ack(ids: list[str] | None = None, all: bool = False) -> CallToolResult:  # noqa: A002 - tool argument name
     """Acknowledge alerts by id, or all of them."""
     if not all and not ids:
@@ -85,7 +89,7 @@ def alerts_ack(ids: list[str] | None = None, all: bool = False) -> CallToolResul
     return tool_result(f"{n} alert(s) acknowledged.", {"acknowledged": n})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_ONCE)
 def alerts_clear(acknowledged_only: bool = False) -> CallToolResult:
     """Remove alerts from the list (all, or only the acknowledged ones)."""
     n = checker.clear(only_acknowledged=acknowledged_only)
@@ -94,7 +98,8 @@ def alerts_clear(acknowledged_only: bool = False) -> CallToolResult:
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
 def alerts_check_now() -> CallToolResult:
-    """Run every enabled check now (read-only queries) and return the new state."""
-    result = checker.check_once()
+    """Run every enabled check now (read-only queries) and return the new state. On the server with the Studio
+    repository the collector checks (for every user at once) and this waits for that check."""
+    result = checker.check_now_here_or_collector()
     st = checker.state()
     return tool_result(_summary(st), {**st, "check": result})

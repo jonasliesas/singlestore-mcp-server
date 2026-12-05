@@ -1421,7 +1421,11 @@ def query_history_assistant_warm() -> CallToolResult:
 
 # ------------------------------------------------------------------ saved statements and test captures (Saved tab)
 # Also called from the Cluster Monitor (★ Save). Stored per user in saved_sql.json.
+# The browser host sends read-only and idempotent calls again after a reconnect (browser_view): only where a repeat
+# is harmless. Saving the same statement again or deleting a test by its id is; removing a saved statement isn't (by
+# its statement key, a late repeat would remove it again after it was saved anew), nor is a capture's start.
 _IDEMPOTENT = ToolAnnotations(idempotentHint=True)
+_ONCE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
 
 
 def _saved_overview() -> dict[str, Any]:
@@ -1433,7 +1437,7 @@ def _saved_overview() -> dict[str, Any]:
         problem = (f"changed on {pend.get('connection') or pend.get('cluster') or 'the cluster'} by a {pend.get('owner')} "
                    f"at {pend.get('at') or '?'}")
     return {"items": saved_sql.items(), "tests": saved_sql.tests(), "capture": saved_sql.status(),
-            "pending_restore": pend, "restore_error": problem, "keys": saved_sql.keys(),
+            "sas_runs": saved_sql.running_windows(), "pending_restore": pend, "restore_error": problem, "keys": saved_sql.keys(),
             "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S}
 
 
@@ -1463,7 +1467,7 @@ def saved_sql_save(sql: str, database: str | None = None, source: str = "", note
     return tool_result("Saved", {"item": item, "keys": saved_sql.keys()})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_ONCE)
 def saved_sql_remove(id: str | None = None, stmt: str | None = None) -> CallToolResult:  # noqa: A002 - the app's name
     """Remove a saved statement, by its id or its statement key."""
     removed = saved_sql.remove(id, stmt)
@@ -1494,22 +1498,37 @@ def saved_sql_delete_test(id: str) -> CallToolResult:  # noqa: A002
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY)
-def capture_start(name: str = "", seconds: int = 60, full_text: bool = False) -> CallToolResult:
+def capture_start(name: str = "", seconds: int = 60, full_text: bool = False, viya_user: str = "") -> CallToolResult:
     """Start a test capture: every statement that runs on the cluster in the next ``seconds`` (the plan cache before
     and after, the process list each second, the trace's runs). ``full_text`` sets the Query_completion event trace
-    to 0 ms for the test and back afterwards (needs ALTER EVENT TRACE; at most 5 minutes)."""
-    st = saved_sql.start(name, seconds, full_text)
+    to 0 ms for the test and back afterwards (needs ALTER EVENT TRACE; at most 5 minutes). ``viya_user``: also record
+    that SAS Viya user's CAS actions (CAS sessions list) and audit events (read-only), shown by time next to
+    SingleStore's runs."""
+    st = saved_sql.start(name, seconds, full_text, viya_user or None)
     return tool_result(f"Capturing for {st['seconds']} s", st)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
 def capture_status() -> CallToolResult:
-    """The running (or last) test capture: its state, seconds left and statements seen so far."""
+    """The running (or last) test capture: its state, seconds left, statements seen so far and the top statements so
+    far (``live``, refreshed by the capture itself every ~10 s: polling adds no cluster reads); also the SAS runs
+    being captured in the SQL Editor now (``sas_runs``)."""
     st = saved_sql.status()
-    return tool_result(st["state"] if st else "No test", {"capture": st})
+    return tool_result(st["state"] if st else "No test", {"capture": st, "sas_runs": saved_sql.running_windows()})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def saved_sql_compare(before: str, after: str) -> CallToolResult:
+    """Two test captures statement by statement (matched by the statement key): runs, avg and total ms before and
+    after with the change in %, and the statements only one of them ran."""
+    c = saved_sql.compare_tests(before, after)
+    t = c["totals"]
+    return tool_result(f"«{c['before']['name']}» vs «{c['after']['name']}»: {t['matched']} statements in both, "
+                       f"{t['only_before']} only before, {t['only_after']} only after", c)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
-def capture_stop() -> CallToolResult:
-    """End the running test now (it is saved as it is)."""
-    return tool_result("Stopping", {"capture": saved_sql.stop()})
+def capture_stop(id: str = "") -> CallToolResult:  # noqa: A002
+    """End the running test now (it is saved as it is). ``id``: only that test (a repeated call never stops a test
+    started since)."""
+    return tool_result("Stopping", {"capture": saved_sql.stop(id or None)})

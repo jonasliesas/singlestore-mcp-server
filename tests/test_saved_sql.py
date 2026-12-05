@@ -228,3 +228,129 @@ def test_a_test_becomes_a_workload_of_its_reads_at_the_rates_they_ran() -> None:
         "only the plan cache's text", "it writes", "the Studio's own query"]
     with pytest.raises(ValueError):
         saved_sql.workload_statements("nope")
+
+
+def test_two_tests_compare_statement_by_statement() -> None:
+    def stmt(sql: str, runs: int, total: float, **kw: Any) -> dict[str, Any]:
+        return {"stmt": saved_sql.key_of(sql, "SASDP"), "sql": sql, "database": "SASDP", "runs": runs, "failed": 0,
+                "total_ms": total, "avg_ms": round(total / runs, 2), **kw}
+
+    base = {"started": "2026-12-05T10:00:00+01:00", "seconds": 60, "full_text": False, "runs": [], "seen": [], "notes": []}
+    saved_sql._store_test({**base, "id": "a", "name": "before", "statements": [
+        stmt("SELECT a FROM t WHERE id = @", 10, 100.0),
+        stmt("SELECT gone FROM old", 2, 50.0),
+        stmt("SELECT * FROM information_schema.TABLES", 1, 5.0, own=True)]})
+    saved_sql._store_test({**base, "id": "b", "name": "after", "statements": [
+        # The same statement, seen with its values this time: matched by the statement key.
+        stmt("SELECT a FROM t WHERE id = 7", 10, 400.0, example="SELECT a FROM t WHERE id = 7"),
+        stmt("SELECT fresh FROM new", 3, 30.0)]})
+    c = saved_sql.compare_tests("a", "b")
+    rows = {r["sql"]: r for r in c["statements"]}
+    both = rows["SELECT a FROM t WHERE id = 7"]
+    assert both["only"] is None and both["before"]["avg_ms"] == 10.0 and both["after"]["avg_ms"] == 40.0
+    assert both["avg_change_pct"] == 300.0 and both["total_change_pct"] == 300.0
+    assert rows["SELECT gone FROM old"]["only"] == "before" and rows["SELECT gone FROM old"]["after"] is None
+    assert rows["SELECT fresh FROM new"]["only"] == "after" and rows["SELECT fresh FROM new"]["avg_change_pct"] is None
+    assert c["statements"][0]["sql"] == "SELECT a FROM t WHERE id = 7"  # the biggest total first
+    t = c["totals"]
+    assert (t["matched"], t["only_before"], t["only_after"]) == (1, 2, 1)
+    assert t["before"] == {"statements": 2, "runs": 12, "total_ms": 150.0}  # the Studio's own left out of the totals
+    assert t["after"]["total_ms"] == 430.0 and t["total_change_pct"] == 186.7
+    assert c["before"]["name"] == "before" and "statements" not in c["before"]
+    with pytest.raises(ValueError):
+        saved_sql.compare_tests("a", "nope")
+
+
+class LiveCluster(FakeCluster):
+    """The plan cache's counters grow at every read; the text of plans is read by id only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.text_reads: list[tuple[Any, ...]] = []
+
+    def q(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        if "MV_PLANCACHE" in sql and "PLAN_ID IN" in sql:
+            assert "QUERY_TEXT" in sql and "LAST_EXECUTED" not in sql
+            self.text_reads.append(params)
+            return [{k: r[k] for k in ("NODE_ID", "PLAN_ID", "DATABASE_NAME", "QUERY_TEXT")} for r in self.plans
+                    if r["PLAN_ID"] in params]
+        if "MV_PLANCACHE" in sql and "LAST_EXECUTED" not in sql:
+            assert "QUERY_TEXT" not in sql  # counters only
+            self.reads += 1
+            rows = [dict(r) for r in self.plans]
+            rows[0].update(RUNS=5 + 2 * (self.reads - 1), EXECUTION_TIME=50.0 + 20 * (self.reads - 1))
+            return [{k: v for k, v in r.items() if k not in ("QUERY_TEXT", "DATABASE_NAME")} for r in rows]
+        return super().q(sql, params)
+
+
+def test_a_running_capture_shows_its_top_statements_reading_each_text_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = LiveCluster()
+    _wire(monkeypatch, cluster)
+    w = saved_sql.Window()
+    w.begin()
+    w.sample()  # the process list
+    w.refresh_live()
+    live = w.live
+    (top,) = live["statements"]
+    assert top["sql"] == "SELECT a FROM t WHERE id = @" and top["runs"] == 2 and top["total_ms"] == 20.0
+    assert live["plans_ran"] == 1 and live["running"][0]["sql"] == "SELECT a FROM t WHERE id = 99"
+    w.refresh_live()
+    assert w.live["statements"][0]["runs"] == 4
+    assert cluster.text_reads == [(10,)]  # the text of a plan is read once, not at every refresh
+
+
+def test_a_sas_runs_capture_is_listed_while_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = LiveCluster()
+    _wire(monkeypatch, cluster)
+    monkeypatch.setattr(saved_sql, "_running", {})
+    monkeypatch.setattr(saved_sql, "LIVE_EVERY_S", 0.1)
+    w = saved_sql.Window()
+    w.begin(sample_in_background=True)
+    w._live_at = 0  # the first top at the next sample
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not (saved_sql.running_windows() and saved_sql.running_windows()[0]["live"]):
+        time.sleep(0.05)
+    (run,) = saved_sql.running_windows()
+    assert run["name"] == "SAS run in the SQL Editor" and run["live"]["statements"][0]["sql"] == "SELECT a FROM t WHERE id = @"
+    w.end()
+    assert saved_sql.running_windows() == []
+    # A run that failed without end(): gone from the list too.
+    w2 = saved_sql.Window()
+    w2.begin(sample_in_background=True)
+    w2._stop.set()
+    assert saved_sql.running_windows() == []
+
+
+def test_only_calls_that_are_harmless_to_repeat_are_sent_again_after_a_reconnect() -> None:
+    """The browser host re-sends read-only and idempotent calls after a reconnect (browser_view)."""
+    import asyncio
+
+    from singlestore_mcp.server_impl import mcp
+
+    hints = {t.name: t.annotations for t in asyncio.run(mcp.list_tools())}
+
+    def repeated(name: str) -> bool:
+        a = hints[name].model_dump(by_alias=True) if hints[name] else {}  # as browser_view reads them
+        return bool(a.get("readOnlyHint") or a.get("idempotentHint"))
+
+    for name in ("saved_sql_list", "saved_sql_test", "saved_sql_compare", "capture_status", "saved_sql_save",
+                 "saved_sql_delete_test", "capture_stop", "alerts_update"):
+        assert repeated(name), name
+    for name in ("capture_start", "saved_sql_remove", "saved_sql_restore_trace", "alerts_ack", "alerts_clear"):
+        assert not repeated(name), name
+
+
+def test_a_repeated_stop_never_stops_a_test_started_since(monkeypatch: pytest.MonkeyPatch) -> None:
+    _wire(monkeypatch, FakeCluster())
+    first = saved_sql.start("one", 60)
+    saved_sql.stop(first["id"])
+    deadline = time.monotonic() + 10
+    while saved_sql.status()["state"] not in ("done", "failed") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    second = saved_sql.start("two", 60)
+    assert saved_sql.stop(first["id"])["state"] in ("starting", "capturing")  # the late repeat: "two" goes on
+    time.sleep(0.2)
+    assert saved_sql.status()["id"] == second["id"] and saved_sql.status()["state"] == "capturing"
+    saved_sql.stop(second["id"])
+    while saved_sql.status()["state"] not in ("done", "failed") and time.monotonic() < deadline + 10:
+        time.sleep(0.05)

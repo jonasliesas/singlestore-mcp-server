@@ -12,6 +12,8 @@ repository database) it
 - mirrors each user's alerts and the shared workloads with their runs from their files to the same database, and
   restores them onto an empty volume (``repository_files``),
 - prunes both sides hourly (query runs and plans 90 days, plan-cache samples 30 days),
+- checks the alert rules of every user once per interval (``alerts.check_users``: one set of cluster reads for
+  everyone, each user's findings into their own alerts.json; the Studios then don't check themselves),
 
 and answers the Studios' reads on 127.0.0.1 (``POST /call``, ``remote`` on the Studio side). Each Studio has a token
 the hub signed (``sign``): the SAS user, whether they are in the monitor group, and whether they are a Studio admin.
@@ -152,6 +154,13 @@ class Collector:
         self.status: dict[str, Any] = {"started": round(time.time(), 1), "source": self.source, "last_sync": None,
                                        "last_error": None, "calls": 0, "denied": 0}
         self.httpd: ThreadingHTTPServer | None = None
+        # Alerts: the users whose Studios said hello (folder -> SAS user, monitor group, admin, SingleStore user).
+        self.alert_users: dict[str, dict[str, Any]] = self._read_alert_users()
+        self.alert_lock = threading.Lock()
+        self.alert_wake = threading.Event()
+        self.alert_done = threading.Condition()
+        self.alert_checks = 0
+        self.alert_interval = 60
 
     # ------------------------------------------------------------ start-up
     def prepare(self) -> None:
@@ -212,11 +221,72 @@ class Collector:
         except Exception:  # noqa: BLE001 - in repo.status; the rows stay in the outbox
             pass
 
+    # ------------------------------------------------------------ alerts for every user
+    def _alert_users_file(self) -> Any:
+        from .paths import data_dir
+
+        return data_dir() / "alert_users.json"
+
+    def _read_alert_users(self) -> dict[str, dict[str, Any]]:
+        try:
+            with open(self._alert_users_file(), encoding="utf-8") as f:
+                data = json.load(f)
+            return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def note_user(self, claims: dict[str, Any], s2_user: str | None) -> str:
+        """A Studio said hello: remember its user (kept in a file, so the checks go on while the Studio is stopped)."""
+        from . import fileio
+        from .hub.spawner import safe_name
+
+        name = safe_name(str(claims["u"]))
+        prof = {"u": str(claims["u"]), "m": bool(claims.get("m")), "a": bool(claims.get("a")),
+                "s2_user": (s2_user or "").strip() or None}
+        with self.alert_lock:
+            old = self.alert_users.get(name) or {}
+            if any(old.get(k) != v for k, v in prof.items()) or time.time() - float(old.get("seen") or 0) > 86400:
+                self.alert_users[name] = {**prof, "seen": round(time.time())}
+                fileio.write_json(self._alert_users_file(), self.alert_users)
+        return name
+
+    def alerts_call(self, fn: str, claims: dict[str, Any], s2_user: str | None) -> dict[str, Any]:
+        self.note_user(claims, s2_user)
+        if fn == "alerts_check_now":
+            with self.alert_done:
+                seen = self.alert_checks
+                self.alert_wake.set()
+                self.alert_done.wait_for(lambda: self.alert_checks > seen, timeout=45)
+        return {"last_check": self.status.get("alerts_last_check"), "interval_s": self.alert_interval,
+                "seconds": self.status.get("alerts_seconds"), "errors": self.status.get("alerts_errors") or []}
+
+    def _alerts_loop(self) -> None:
+        from . import alerts
+
+        if self.stop.wait(30):  # let the first sync run first
+            return
+        while not self.stop.is_set():
+            self.alert_wake.clear()
+            try:
+                with self.alert_lock:
+                    users = dict(self.alert_users)
+                r = alerts.check_users(self.users_dir, users) if self.users_dir else {"users": 0, "errors": []}
+                self.alert_interval = int(r.get("interval_s") or 60)
+                self.status.update(alerts_last_check=round(time.time(), 1), alerts_users=r.get("users"),
+                                   alerts_seconds=r.get("seconds"), alerts_errors=r.get("errors") or None)
+            except Exception as exc:  # noqa: BLE001 - keep checking
+                self.status["last_error"] = f"alerts: {type(exc).__name__}: {str(exc)[:240]}"
+            with self.alert_done:
+                self.alert_checks += 1
+                self.alert_done.notify_all()
+            self.alert_wake.wait(self.alert_interval)
+
     def start(self) -> int:
         from . import metrics_store
 
         self.prepare()
         metrics_store.start()
+        threading.Thread(target=self._alerts_loop, name="collector-alerts", daemon=True).start()
         self._every(SYNC_EVERY_S, self._sync, "sync", first=5)
         self._every(FLUSH_EVERY_S, self._flush, "flush", first=FLUSH_EVERY_S)
         self._every(RETAIN_EVERY_S, self._retain, "retain", first=120)
@@ -303,6 +373,9 @@ def _handler(col: Collector) -> type[BaseHTTPRequestHandler]:
                 self._send(200, {"local": True})  # another cluster: the Studio keeps its own store for it
                 return
             col.status["calls"] += 1
+            if req.get("fn") in ("alerts_hello", "alerts_check_now"):
+                self._send(200, {"result": col.alerts_call(req["fn"], claims, req.get("s2_user"))})
+                return
             if req.get("fn") == "admin_overview":
                 if not claims.get("a"):
                     self._send(403, {"error": "Only Studio admins see the repository's state and everyone's alerts."})

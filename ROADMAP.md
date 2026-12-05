@@ -245,13 +245,28 @@ review polish round on branch `claude/polish`).
   workload + capture at once.
 
 ## Backlog
-- From the 2026-12-05 review, not done yet: compare two tests; Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
-  Explorer; Create / Edit pipeline in the Pipelines view; an alert when a saved statement gets X× slower; Export CSV
-  and Ask Claude in every view; one danger-confirm style; live top statements during a capture; VA-session capture
-  (CAS actions ↔ SQL by time, needs a CAS action log on Zeus); `*_ask` tools are marked read-only but start a
+- From the 2026-12-05 review, not done yet: Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
+  Explorer; Create / Edit pipeline in the Pipelines view; Export CSV
+  and Ask Claude in every view; one danger-confirm style; `*_ask` tools are marked read-only but start a
   Claude job (re-sent after a reconnect); five places call `s2.connect` directly (query_history 1086, compare,
-  workload, preconnect); SQLite WAL for the shared history / metrics files; alerts checked by the collector only in
-  the server version; offline tests for `housekeeping.py` and `query_advisor`.
+  workload, preconnect); SQLite WAL for the shared history / metrics files; offline tests for `housekeeping.py` and
+  `query_advisor`.
+- **History tools round (2026-12-05, branch `claude/history-tools`)**: compare two tests, saved-statement slowdown
+  alert, alerts checked by the collector in the server version, live top statements during a capture, test captures
+  with a SAS Viya user (CAS sessions list + audit, by time). **Check on Zeus:** a VA report opened by another user
+  during a capture with their user id (do the CAS session's action counts and the audit's `reportData` entries line
+  up with the CAS SQL in the same seconds?); the slowdown rule on a saved statement made slow on purpose; the
+  collector's checks with two users on the server pilot.
+- **VA-session capture, what's left (needs an admin on Zeus).** What exists read-only (checked 2026-12-05): the CAS
+  REST sessions list (`/cas-shared-default-http/cas/sessions`: every session's user, `actionCount`, `activeAction`;
+  Jonas' account sees everyone's) and the audit service (`/audit/entries`: VA `reportData` create per data query,
+  CAS table create / drop / update / promote with session id; near real time). Not there: each CAS action's *name,
+  parameters and own start / end*. To get those, a CAS administrator would set the `App.cas.actions` logger above
+  `Info` (e.g. `Debug` / `Trace`) on `cas-shared-default` (`builtins.log` / PUT `/cas/loggers/App.cas.actions`, or
+  `logconfig.xml` in the CAS server's config for a lasting change), and the CAS server's log would need to be
+  readable by the Studio (in Viya 4 it goes to the pod's stdout → OpenSearch in SAS Viya Monitoring for Kubernetes;
+  there is no Viya REST endpoint for it, so OpenSearch read access for the Studio's account). Check the exact logger
+  and the cost of the level with SAS documentation / SAS Technical Support before asking; nothing was changed on Zeus.
 - **Entra login in the server version** (asked 2026-10-31): today Entra / browser-SSO connections are refused in server
   mode (they sign in on the server's machine). Option 1, no app registration: the device-code flow with the Azure CLI
   client (Studio shows microsoft.com/devicelogin + a code; refresh token kept encrypted). **Tested 2026-11-01 on the

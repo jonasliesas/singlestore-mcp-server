@@ -161,3 +161,38 @@ def test_a_double_click_saves_once_and_remove_asks_first(ui, studio) -> None:
     f.get_by_role("button", name="Click again to remove it").click()
     assert wait_js(f, "/Saved statements \\(0\\)/.test(document.body.innerText)", 10), text(f)[:800]
     assert not errors.drain()
+
+
+def test_a_running_test_shows_its_top_statements_and_two_tests_compare(ui, studio) -> None:
+    page, errors = ui
+    calls = _calls(page)
+    page.goto(studio("query_history", {"tab": "saved"}), wait_until="domcontentloaded")
+    f = app_frame(page, 30)
+    assert wait_js(f, "/Test capture/.test(document.body.innerText)", 20), text(f)[:600]
+    for name in ("one", "two"):
+        f.get_by_label("Name").fill(name)
+        f.get_by_role("button", name="Start test").click()
+        assert wait_js(f, f"/Capturing «{name}»/.test(document.body.innerText)", 10), text(f)[:600]
+        if name == "one":
+            # The top statements so far, from the capture's own reads (the poll only asks for the status).
+            assert wait_js(f, "!!document.querySelector('[aria-label=\"Top statements so far\"]') && "
+                              "/SELECT a FROM fast WHERE id = @/.test(document.querySelector('[aria-label=\"Top statements so far\"]').innerText)", 15), text(f)[:1500]
+        f.get_by_role("button", name="Stop now").click()
+        assert wait_js(f, f"/Test «{name}» saved/.test(document.body.innerText) || /Tests \\({'1' if name == 'one' else '2'}\\)/.test(document.body.innerText)", 20), text(f)[:800]
+        assert wait_js(f, f"/Tests \\({'1' if name == 'one' else '2'}\\)/.test(document.body.innerText)", 20), text(f)[:800]
+    assert {c["name"] for c in calls} >= {"capture_status"}
+
+    # Compare: the newest against the one before it, by default.
+    assert wait_js(f, "!!document.querySelector('[aria-label=\"Compare two tests\"]')", 10), text(f)[:1200]
+    card = f.locator("[aria-label='Compare two tests']")
+    card.get_by_role("button", name="Compare").click()
+    assert wait_js(f, "!!document.querySelector('[aria-label=\"Test comparison\"]')", 10), text(f)[:1500]
+    table = f.locator("[aria-label='Test comparison']").inner_text()
+    assert "SELECT a FROM fast" in table and "SELECT slow FROM big" in table, table
+    assert [c["arguments"] for c in calls if c.get("name") == "saved_sql_compare"][-1].keys() == {"before", "after"}
+    with page.expect_download(timeout=10_000) as dl:
+        card.get_by_role("button", name="Export CSV").click()
+    path = dl.value.path()
+    head = Path(path).read_text(encoding="utf-8-sig").splitlines()[0]
+    assert head.startswith("in,runs_before,runs_after,avg_ms_before"), head
+    assert not errors.drain()
