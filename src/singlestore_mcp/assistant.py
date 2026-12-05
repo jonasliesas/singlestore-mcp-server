@@ -21,6 +21,7 @@ Settings (environment variables, all optional):
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import os
 import shutil
@@ -257,6 +258,7 @@ class _Job:
         self.partial = ""  # the answer text so far (streamed), shown while Claude writes
         self.queries = 0
         self.cancelled = False
+        self.prompt_hash = ""  # a retry of the same question finds the running job (ask)
         self.worker: _Worker | None = None
 
 
@@ -494,20 +496,31 @@ def ask(
     deliver: Callable[[str, str, str], Any],
     profile: str | None = None,
     kind: str = "sql_editor",
-) -> None:
+    retry_key: str | None = None,
+) -> bool:
     """Start answering ``prompt`` for one editor (or notebook) in the background.
 
     ``deliver(editor_id, text, kind)`` posts the answer ("claude") or a
     problem ("error"/"note") to the editor's inbox.
+
+    Returns False when the same question (``retry_key``, default the prompt) is already being answered for this
+    editor - a retry of the same call, e.g. after a network break: the running job carries on and no second one
+    starts.
     """
     claude = find_claude()
     if not claude:
         raise LookupError(status()["reason"])
+    digest = hashlib.sha256((prompt if retry_key is None else retry_key).encode("utf-8")).hexdigest()
     with _lock:
-        if editor_id in _jobs:
+        running = _jobs.get(editor_id)
+        if running is not None:
+            if running.prompt_hash == digest and not running.cancelled:
+                return False
             raise ValueError("Claude is still answering the previous question in this editor.")
-        _jobs[editor_id] = _Job(editor_id, profile, kind)
+        job = _jobs[editor_id] = _Job(editor_id, profile, kind)
+        job.prompt_hash = digest
     threading.Thread(target=_run, args=(claude, editor_id, prompt, deliver), daemon=True).start()
+    return True
 
 
 def _run(claude: str, editor_id: str, prompt: str, deliver: Callable[[str, str, str], Any]) -> None:

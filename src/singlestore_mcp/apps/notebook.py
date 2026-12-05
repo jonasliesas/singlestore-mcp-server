@@ -28,7 +28,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import assistant, fileio, notebook_kernel, sas_cell, sas_python, sas_rest, sas_runs, sas_viya, server_mode, viya_files
 from ..notebook_bridge import split_statements
-from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
+from ._core import APP_ONLY, CONTROLS_JOB, STARTS_JOB, apps, register_app, tool_result, with_browser_link
 from .query_grid import ReadOnlyViolation, check_read_only
 from .sql_editor import _relative, _sql_path, deliver_reply, sql_dir
 
@@ -389,17 +389,17 @@ def notebook_save(name: str, notebook: dict[str, Any], overwrite: bool = False, 
 # ------------------------------------------------------------------ assistant
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=STARTS_JOB)
 def notebook_ask(notebook_id: str, question: str, context: str = "", profile: str | None = None) -> CallToolResult:
     """Ask the in-app assistant about the notebook; the reply arrives in the notebook's inbox (sql_editor_inbox)."""
     if not notebook_id.strip() or not question.strip():
         raise ValueError("notebook_id and question are required")
     prompt = f"{context.strip()[:12000]}\n\nQuestion: {question.strip()}" if context.strip() else f"Question: {question.strip()}"
-    assistant.ask(notebook_id, prompt, deliver_reply, profile, kind="notebook")
-    return tool_result("Claude is answering in the notebook.", {"started": True})
+    started = assistant.ask(notebook_id, prompt, deliver_reply, profile, kind="notebook")
+    return tool_result("Claude is answering in the notebook.", {"started": True, "already_running": not started})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def notebook_assistant_warm(notebook_id: str, profile: str | None = None) -> CallToolResult:
     """Start the notebook's assistant process ahead of the first question (no model call)."""
     return tool_result("ok", {"warm": assistant.warm(notebook_id, profile, kind="notebook")})

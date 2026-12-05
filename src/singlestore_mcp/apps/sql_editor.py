@@ -24,7 +24,18 @@ from mcp.types import CallToolResult, ToolAnnotations
 from .. import assistant, fileio, result_stream, sas_functions, sas_viya, server_mode, viya_files
 from .. import sql_editor_state as editor_state
 from ..db import db
-from ._core import APP_ONLY, apps, head_hash, page_parts, register_app, tool_result, with_browser_link, without_vendors
+from ._core import (
+    APP_ONLY,
+    CONTROLS_JOB,
+    STARTS_JOB,
+    apps,
+    head_hash,
+    page_parts,
+    register_app,
+    tool_result,
+    with_browser_link,
+    without_vendors,
+)
 from .query_grid import MAX_ROWS_LIMIT, ReadOnlyViolation, check_read_only
 
 URI = "ui://singlestore/sql-editor.html"
@@ -742,7 +753,7 @@ def sql_editor_assistant() -> CallToolResult:
     return tool_result("available" if info["available"] else info["reason"], info)
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=STARTS_JOB)
 def sql_editor_ask(
     editor_id: str,
     question: str,
@@ -766,9 +777,14 @@ def sql_editor_ask(
         raise ValueError("editor_id and question are required")
     guide = assistant.needs_guide(editor_id, language)
     prompt = assistant.build_prompt(question, database, sql, selected, last_result, language=language, sas=sas, guide=guide)
-    assistant.ask(editor_id, prompt, deliver_reply, profile)
-    assistant.mark_guided(editor_id, language)
-    return tool_result("Claude is answering in the editor.", {"editor_id": editor_id, "started": True, "sas_guide": guide})
+    # The same question again while it is answered (a retry) finds the running job; the guide is left out of the
+    # key because the first call already marked it as sent.
+    key = assistant.build_prompt(question, database, sql, selected, last_result, language=language, sas=sas, guide=False)
+    started = assistant.ask(editor_id, prompt, deliver_reply, profile, retry_key=key)
+    if started:
+        assistant.mark_guided(editor_id, language)
+    return tool_result("Claude is answering in the editor.",
+                       {"editor_id": editor_id, "started": True, "already_running": not started, "sas_guide": guide})
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
@@ -780,14 +796,14 @@ def sql_editor_sas_functions() -> CallToolResult:
     return tool_result(f"{len(funcs)} SAS functions", {"functions": funcs})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def sql_editor_assistant_warm(editor_id: str, profile: str | None = None) -> CallToolResult:
     """Start the editor's assistant process ahead of the first question (no model call)."""
     started = assistant.warm(editor_id, profile)
     return tool_result("Assistant ready." if started else "Assistant unavailable.", {"warm": started})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def sql_editor_ask_cancel(editor_id: str) -> CallToolResult:
     """Stop the in-app answer that is running for one SQL Editor."""
     stopped = assistant.cancel(editor_id)

@@ -151,6 +151,26 @@ def test_browser_view_refuses_tools_outside_allowlist(view_base: tuple[str, str]
     assert status == 200 and body.get("isError") and "not available in the browser view" in json.dumps(body)
 
 
+def test_assistant_questions_are_never_resent(tools: dict[str, dict], view_base: tuple[str, str]) -> None:
+    """An in-app assistant question starts a Claude job: it must not be marked read-only or idempotent, or the
+    browser view sends it again after a reconnect. Stop and warm-up may repeat."""
+    from singlestore_mcp.apps import browser_view as bv
+
+    asks = sorted(n for n in tools if n.endswith("_ask"))
+    assert {"sql_editor_ask", "notebook_ask", "workload_ask", "query_history_ask"} <= set(asks)
+    for name in asks:
+        hints = tools[name].get("annotations") or {}
+        assert hints.get("readOnlyHint") is False and not hints.get("idempotentHint"), (name, hints)
+        assert not bv.repeatable(name, hints), name
+    for name in [n for n in tools if n.endswith(("_ask_cancel", "_assistant_warm"))]:
+        assert bv.repeatable(name, tools[name].get("annotations")), name
+    base, _ = view_base
+    with urllib.request.urlopen(base + "session", timeout=30) as r:
+        repeatable = set(json.loads(r.read())["repeatable"])
+    assert not repeatable & set(asks), repeatable & set(asks)
+    assert "sql_editor_ask_cancel" in repeatable and "sql_editor_inbox" in repeatable
+
+
 @pytest.mark.parametrize("name,args", [
     ("alerts_badge", {}),
     ("workload_status", {"run_id": "zz-no-such-run"}),

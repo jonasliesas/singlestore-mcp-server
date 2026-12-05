@@ -14,7 +14,7 @@ from typing import Any
 from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import workload as wl
-from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
+from ._core import APP_ONLY, CONTROLS_JOB, STARTS_JOB, apps, register_app, tool_result, with_browser_link
 
 URI = "ui://singlestore/workload.html"
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
@@ -240,7 +240,7 @@ def workload_chat_context(workload: dict[str, Any], run: dict[str, Any] | None =
     return tool_result(f"{len(text)} characters of context.", {"text": text})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=STARTS_JOB)
 def workload_ask(chat_id: str, question: str, workload: dict[str, Any], run: dict[str, Any] | None = None,
                  profile: str | None = None) -> CallToolResult:
     """Ask the in-app assistant about a workload (it may query the database read-only); the answer arrives in
@@ -251,11 +251,12 @@ def workload_ask(chat_id: str, question: str, workload: dict[str, Any], run: dic
     if not chat_id.strip() or not question.strip():
         raise ValueError("chat_id and question are required")
     prompt = f"{_chat_context(workload, run)}\n\nQuestion: {question.strip()}"
-    assistant.ask(chat_id, prompt, deliver_reply, profile, kind="workload")
-    return tool_result("Claude is answering in the Workload view.", {"chat_id": chat_id, "started": True})
+    started = assistant.ask(chat_id, prompt, deliver_reply, profile, kind="workload")
+    return tool_result("Claude is answering in the Workload view.",
+                       {"chat_id": chat_id, "started": True, "already_running": not started})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def workload_assistant_warm(chat_id: str, profile: str | None = None) -> CallToolResult:
     """Start the Workload chat's assistant process ahead of the first question (no model call)."""
     from .. import assistant

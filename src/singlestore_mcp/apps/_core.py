@@ -32,7 +32,7 @@ from typing import Any, TypeVar
 import singlestoredb as s2
 from mcp.server.apps import Apps, ResourceCsp, ResourcePermissions
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .. import server_mode
 from ..netguard import Unreachable
@@ -78,6 +78,11 @@ class _Apps(Apps):
 apps = _Apps()
 
 APP_ONLY = ["app"]
+
+# The in-app assistant's tools. Asking starts a Claude job: never read-only or idempotent, so the browser view
+# doesn't send it again after a reconnect (it says the call may have run instead). Stop / warm-up can repeat.
+STARTS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+CONTROLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
 
 _HERE = Path(__file__).parent
 _EXT_APPS_BUNDLE = _HERE / "vendor" / "ext-apps-app-2.0.3.js"

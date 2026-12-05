@@ -72,7 +72,8 @@ def test_context_text_caslib_loaded_flags() -> None:
 
 def test_guide_once_per_session_and_language(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
-    monkeypatch.setattr(assistant, "ask", lambda eid, prompt, deliver, profile=None, kind="sql_editor": sent.append(prompt))
+    monkeypatch.setattr(assistant, "ask", lambda eid, prompt, deliver, profile=None, kind="sql_editor", retry_key=None:
+                        sent.append(prompt) or True)
     eid = "e-zzguide"
     monkeypatch.setitem(assistant._sessions, eid, "session-1")  # an existing Claude session
     assistant._guided.pop(eid, None)

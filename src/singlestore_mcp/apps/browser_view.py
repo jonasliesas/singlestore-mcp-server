@@ -50,6 +50,14 @@ _EXTRA_TOOLS = {"start_pipeline", "stop_pipeline", "test_pipeline", "browser_lin
 # Calls the page may send again after the connection dropped mid-call (besides read-only / idempotent tools):
 # an autosave just writes the latest text again.
 _REPEATABLE = {"sql_editor_save_draft"}
+
+
+def repeatable(name: str, annotations: dict[str, Any] | None) -> bool:
+    """Whether the page may send this tool call again after the connection dropped mid-call: read-only or
+    idempotent tools (by their annotations) and ``_REPEATABLE``. A tool with side effects that must not happen
+    twice (an in-app assistant question starts a Claude job) must carry neither hint."""
+    hints = annotations or {}
+    return bool(hints.get("readOnlyHint") or hints.get("idempotentHint")) or name in _REPEATABLE
 _MAX_BODY = 1_000_000
 
 
@@ -224,8 +232,7 @@ class BrowserView:
                     d = t.model_dump(by_alias=True, exclude_none=True, mode="json")
                     if "ui" in d.get("_meta", {}) or t.name in _EXTRA_TOOLS:
                         self._tools[t.name] = d
-                        hints = d.get("annotations") or {}
-                        if hints.get("readOnlyHint") or hints.get("idempotentHint") or t.name in _REPEATABLE:
+                        if repeatable(t.name, d.get("annotations")):
                             self._repeatable.append(t.name)
             self._httpd = self._bind()
             self._httpd.daemon_threads = True

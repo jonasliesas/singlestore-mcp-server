@@ -22,7 +22,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import assistant, history_store, query_advisor, remote, sas_ep, saved_sql
 from ..db import db, quote_identifier
-from ._core import APP_ONLY, apps, jsonable, jsonable_rows, register_app, tool_result, with_browser_link
+from ._core import APP_ONLY, CONTROLS_JOB, STARTS_JOB, apps, jsonable, jsonable_rows, register_app, tool_result, with_browser_link
 
 URI = "ui://singlestore/query-history.html"
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
@@ -1377,21 +1377,24 @@ def query_history_assistant() -> CallToolResult:
     return tool_result("available" if info["available"] else info["reason"], info)
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=STARTS_JOB)
 def query_history_ask(key: str, question: str | None = None, profile: str | None = None) -> CallToolResult:
     """Ask Claude, in the app, how to tune one query from the history; poll query_history_answer for the reply."""
     a = analyze(key)
+    retry_key = f"{key}\n{question or ''}"  # the same question again while it runs (a retry) finds the running job
     with _answers_lock:
         if _asking["key"] and assistant.job_state(_WORKER_ID):
-            raise ValueError("Claude is still answering about another query; wait for it or press Stop.")
-        _answers.pop(key, None)
-        _asking["key"] = key
+            if _asking["key"] != key:
+                raise ValueError("Claude is still answering about another query; wait for it or press Stop.")
+        else:
+            _answers.pop(key, None)
+            _asking["key"] = key
     try:
-        assistant.ask(_WORKER_ID, _tuning_prompt(a, question), _deliver, profile)
-    except Exception:
+        started = assistant.ask(_WORKER_ID, _tuning_prompt(a, question), _deliver, profile, retry_key=retry_key)
+    except LookupError:
         _asking["key"] = None
         raise
-    return tool_result("Claude is looking at the query.", {"started": True})
+    return tool_result("Claude is looking at the query.", {"started": True, "already_running": not started})
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
@@ -1403,14 +1406,14 @@ def query_history_answer(key: str) -> CallToolResult:
     return tool_result(answer["text"][:300] if answer else "working", {"answer": answer, "job": job})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def query_history_ask_cancel(key: str) -> CallToolResult:
     """Stop Claude's in-app answer for one query."""
     stopped = _asking["key"] == key and assistant.cancel(_WORKER_ID)
     return tool_result("Stopped." if stopped else "Nothing to stop.", {"stopped": bool(stopped)})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
 def query_history_assistant_warm() -> CallToolResult:
     """Start the screen's Claude process ahead of the first question (no model call)."""
     started = assistant.warm(_WORKER_ID)
