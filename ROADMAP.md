@@ -245,8 +245,7 @@ review polish round on branch `claude/polish`).
   workload + capture at once.
 
 ## Backlog
-- From the 2026-12-05 review, not done yet: "Make a workload from this test" (replay at the measured rates, then
-  Compare); export / compare tests; Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
+- From the 2026-12-05 review, not done yet: compare two tests; Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
   Explorer; Create / Edit pipeline in the Pipelines view; an alert when a saved statement gets X× slower; Export CSV
   and Ask Claude in every view; one danger-confirm style; live top statements during a capture; VA-session capture
   (CAS actions ↔ SQL by time, needs a CAS action log on Zeus); `*_ask` tools are marked read-only but start a

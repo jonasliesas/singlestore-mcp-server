@@ -209,3 +209,22 @@ def test_a_capture_that_couldnt_start_says_why() -> None:
 
     got = sas_workspace._capture_result(None, "Access denied for MV_PLANCACHE", "procsql", False, "select 1")
     assert got == {"error": "Couldn't read the plan cache before the run: Access denied for MV_PLANCACHE"}
+
+
+def test_a_test_becomes_a_workload_of_its_reads_at_the_rates_they_ran() -> None:
+    saved_sql._store_test({"id": "t1", "name": "SAS report", "started": "2026-12-05T10:00:00+01:00", "seconds": 30,
+                           "full_text": False, "runs": [], "seen": [], "notes": [], "statements": [
+        {"sql": "SELECT a FROM t WHERE id = @", "example": "SELECT a FROM t WHERE id = 99", "database": "SASDP", "runs": 15},
+        {"sql": "SELECT b FROM u WHERE k = ^", "database": "SASDP", "runs": 3},             # values never seen
+        {"sql": "UPDATE SASDP.u SET v = @", "example": "UPDATE SASDP.u SET v = 1", "database": None, "runs": 2},
+        {"sql": "SELECT * FROM information_schema.TABLES", "database": None, "runs": 4, "own": True},
+        {"sql": "SELECT slow FROM big WHERE k = 'a@b'", "database": "SASDP", "runs": 1, "not_in_plancache": True},
+    ]})
+    d = saved_sql.workload_statements("t1")
+    assert d["name"] == "Test SAS report"
+    assert [(s["sql"], s["per_minute"], s["database"]) for s in d["statements"]] == [
+        ("SELECT a FROM t WHERE id = 99", 30.0, "SASDP"), ("SELECT slow FROM big WHERE k = 'a@b'", 2.0, "SASDP")]
+    assert [x["reason"].split(":")[0].split(" (")[0] for x in d["skipped"]] == [
+        "only the plan cache's text", "it writes", "the Studio's own query"]
+    with pytest.raises(ValueError):
+        saved_sql.workload_statements("nope")

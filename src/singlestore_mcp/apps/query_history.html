@@ -1477,6 +1477,34 @@ function testRuns(t) {
       h("thead", {}, h("tr", {}, ["Finished", "Duration", "User", "Database", "Status", "SQL"].map((c) => h("th", { class: c === "Duration" ? "num" : "" }, c)))), body)));
 }
 
+// A test's statements as CSV (with a BOM so Excel reads UTF-8); the Studio's own only when they're shown.
+function testCsv(d) {
+  const q = (v) => { const x = v == null ? "" : String(v); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const rows = (d.statements ?? []).filter((x) => showOwn() || !x.own)
+    .map((x) => [x.runs, x.failed, x.avg_ms, x.total_ms, x.database ?? "", x.not_in_plancache ? "trace" : "plan cache", x.sql, x.example ?? ""].map(q).join(","));
+  return "﻿" + ["runs,failed,avg_ms,total_ms,database,from,sql,full_text", ...rows].join("\r\n") + "\r\n";
+}
+// "→ Workload": the test's reads at the rates they ran, into the Workload view (not saved there until Save).
+async function testToWorkload(sum, btn) {
+  btn.disabled = true;
+  try {
+    const d = await S2.callTool("saved_sql_test_workload", { id: sum.id });
+    if (!d.statements.length) {
+      S2.toast(`Nothing to replay: ${d.skipped.length ? d.skipped[0].reason : "the test has no statements"}`, "err");
+      return;
+    }
+    const payload = { statements: d.statements, database: null, workload: null, new_name: d.name };
+    if (S2.embedded()) S2.openView("workload", payload);
+    else {
+      const { id } = await S2.callTool("workload_handoff_put", payload);
+      await S2.openAppInBrowser("workload", { handoff: id });
+    }
+    const left = d.skipped.length ? ` (${d.skipped.length} left out: ${[...new Set(d.skipped.map((x) => x.reason))].join("; ")})` : "";
+    S2.toast(`${d.statements.length} statement${d.statements.length === 1 ? "" : "s"} sent to a new workload: review and Save there${left}`, "ok");
+  } catch (e) { S2.toast(`Couldn't make a workload: ${e.message ?? e}`, "err"); }
+  finally { btn.disabled = false; }
+}
+
 function testBlock(sum) {
   const s = state.savedTab;
   const open = s.openTest === sum.id;
@@ -1502,6 +1530,10 @@ function testBlock(sum) {
           testRuns(t.data),
           h("div", { class: "qh-actions" },
             h("button", { class: "s2-btn", onclick: () => copy((t.data.statements ?? []).filter((x) => showOwn() || !x.own).map((x) => `${(x.example ?? x.sql).trim().replace(/;?$/, ";")}`).join("\n\n")) }, "Copy all statements"),
+            h("button", { class: "s2-btn", title: "A workload of this test's reads, each at the rate it ran (full text where the test saw one): replay it, tune, and Compare the runs",
+              onclick: (e) => testToWorkload(sum, e.currentTarget) }, "→ Workload"),
+            h("button", { class: "s2-btn", title: "The test's statements as CSV (runs, failed, ms, database, SQL, full text)",
+              onclick: () => S2.download(`test-${sum.name.replace(/[^\w.-]+/g, "_").slice(0, 40)}.csv`, testCsv(t.data), "text/csv") }, "Export CSV"),
             h("button", { class: "s2-btn ghost", onclick: () => { if (s.confirmDelete === sum.id) deleteTest(sum.id); else { s.confirmDelete = sum.id; renderSaved(); } } },
               s.confirmDelete === sum.id ? "Click again to delete this test" : "Delete test"))] : null) : null);
 }

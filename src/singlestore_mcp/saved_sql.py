@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -362,6 +363,37 @@ def store_window(wid: str, name: str = "") -> dict[str, Any]:
                    "meanwhile, also other sessions'."]}
     _store_test(t)
     return _summary(t)
+
+
+_PLACEHOLDER = re.compile(r"(?<![\w'\"`])[@^](?![\w'\"`])")
+
+
+def workload_statements(test_id: str) -> dict[str, Any]:
+    """A test as workload statements: each read the cluster ran during it, at the rate it ran (runs per minute over
+    the test's length), with full text (values) where the test saw one. Left out, with the reason: the Studio's own
+    statements, writes (a workload that writes is set up in the Workload view) and statements only known by the
+    plan cache's text (^ / @ instead of values: nothing to run)."""
+    from . import compare
+
+    t = test(test_id)
+    if t is None:
+        raise ValueError("No such test")
+    seconds = max(1.0, float(t.get("seconds") or 0))
+    out, skipped = [], []
+    for s in t.get("statements") or []:
+        sql = (s.get("example") or s.get("sql") or "").strip()
+        why = ("the Studio's own query" if s.get("own")
+               else "only the plan cache's text (^ / @ for the values): no run of it was seen with its values"
+               if _PLACEHOLDER.search(history_store.strip_comments(sql))
+               else "it writes: add it in the Workload view with Allow writes" if not compare.read_only(sql) else None)
+        if why:
+            skipped.append({"sql": sql[:300], "reason": why})
+            continue
+        per_minute = round(max(0.1, int(s.get("runs") or 1) * 60 / seconds), 2)
+        name = re.sub(r"\s+", " ", history_store.strip_comments(sql))[:40]
+        out.append({"name": f"{len(out) + 1}. {name}", "sql": sql, "per_minute": per_minute, "database": s.get("database"),
+                    "enabled": True})
+    return {"statements": out, "skipped": skipped, "name": f"Test {t['name']}"[:60]}
 
 
 class _Capture:

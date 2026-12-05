@@ -1477,6 +1477,14 @@ def saved_sql_test(id: str) -> CallToolResult:  # noqa: A002
     return tool_result(f"Test {t['name']}: {len(t['statements'])} statements", t)
 
 
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def saved_sql_test_workload(id: str) -> CallToolResult:  # noqa: A002
+    """A test as workload statements (each read at the rate it ran, full text where seen) for the Workload view,
+    plus the statements left out and why."""
+    d = saved_sql.workload_statements(id)
+    return tool_result(f"{len(d['statements'])} statement(s) for a workload, {len(d['skipped'])} left out", d)
+
+
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)
 def saved_sql_delete_test(id: str) -> CallToolResult:  # noqa: A002
     """Delete a test capture."""
