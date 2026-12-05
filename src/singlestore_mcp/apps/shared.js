@@ -600,6 +600,22 @@ S2.askAboutTable = function (what, get, question = "Explain what it shows and po
   const { text, more } = S2.csvSample(d.columns, d.rows);
   S2.sendPrompt(`In SAS SpeedyStore Studio I'm looking at ${what}${more}:\n\n\`\`\`csv\n${text.trim()}\n\`\`\`\n\n${question}`);
 };
+// The rows of a rendered table as shown (header cells and body cells as text; detail rows spanning the whole table and
+// rows without cells are left out): for views whose tables are built straight from varied data.
+S2.tableData = function (table) {
+  const t = table?.tagName === "TABLE" ? table : table?.querySelector?.("table");
+  if (!t) return { columns: [], rows: [] };
+  const columns = [...(t.tHead?.rows[0]?.cells ?? [])].map((c) => c.innerText.trim());
+  const rows = [...t.tBodies].flatMap((b) => [...b.rows])
+    .filter((r) => r.cells.length && !(r.cells.length === 1 && r.cells[0].colSpan > 1))
+    .map((r) => [...r.cells].map((c) => c.innerText.trim().replace(/\s*\n\s*/g, " ")));
+  return { columns: columns.length ? columns : (rows[0] ?? []).map((_, i) => `Column ${i + 1}`), rows };
+};
+// Export CSV + Ask Claude for a rendered table (S2.tableData at click time), in a right-aligned bar above it.
+S2.withTableActions = function (wrap, name, what, question) {
+  if (!wrap) return wrap;
+  return S2.h("div", {}, S2.h("div", { class: "s2-table-actions-bar" }, S2.tableActions({ name, what, question, get: () => S2.tableData(wrap) })), wrap);
+};
 S2.tableActions = function ({ name, what, get, question, csvTitle, askTitle } = {}) {
   return S2.h("span", { class: "s2-table-actions" },
     S2.exportCsvButton(name, get, { title: csvTitle }),

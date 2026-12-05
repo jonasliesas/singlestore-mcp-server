@@ -786,7 +786,7 @@ function memTrend(x, d) {
 function memStatements(x) {
   const rows = x.statements.filter((s) => state.memOwn || !s.own);
   const recent = x.recent_s != null;
-  return h("div", { class: "s2-table-wrap cm-q-wrap" }, h("table", { class: "s2-table cm-q" },
+  return S2.withTableActions(h("div", { class: "s2-table-wrap cm-q-wrap" }, h("table", { class: "s2-table cm-q" },
     h("thead", {}, h("tr", {},
       h("th", {}, "Statement"), h("th", {}, "Database"),
       h("th", { class: "num", title: recent ? `Average memory in use over the last ${x.recent_s} s (all nodes)` : "Shown from the second refresh on" }, "Now"),
@@ -801,11 +801,11 @@ function memStatements(x) {
       h("td", { class: "num" }, bytesOrDash(s.avg_b)),
       h("td", { class: "num" }, `${fmt.bytes(s.mem_bs)}·s`),
       h("td", { class: "num" }, s.spill_b ? fmt.bytes(s.spill_b) : "–")))
-      : h("tr", {}, h("td", { colspan: "6", class: "s2-muted" }, "No statements with memory use in the plan cache.")))));
+      : h("tr", {}, h("td", { colspan: "6", class: "s2-muted" }, "No statements with memory use in the plan cache."))))), "memory-statements", "the SingleStore statements using the most memory (Cluster Monitor, Memory)");
 }
 
 function memTables(x) {
-  return h("div", { class: "s2-table-wrap cm-q-wrap" }, h("table", { class: "s2-table cm-q" },
+  return S2.withTableActions(h("div", { class: "s2-table-wrap cm-q-wrap" }, h("table", { class: "s2-table cm-q" },
     h("thead", {}, h("tr", {}, ["Table", "Storage", "Memory", "Replicas", "Rows", "Bytes / row"].map((c, i) => h("th", { class: i > 1 ? "num" : "" }, c)))),
     h("tbody", {}, x.tables.slice(0, 50).map((t) => h("tr", {},
       h("td", { class: "s2-mono" }, `${t.database}.${t.table}`),
@@ -813,7 +813,7 @@ function memTables(x) {
       h("td", { class: "num" }, fmt.bytes(t.bytes)),
       h("td", { class: "num" }, t.replica_bytes ? fmt.bytes(t.replica_bytes) : "–"),
       h("td", { class: "num" }, fmt.number(t.rows)),
-      h("td", { class: "num" }, t.bytes_per_row != null ? fmt.bytes(t.bytes_per_row) : "–"))))));
+      h("td", { class: "num" }, t.bytes_per_row != null ? fmt.bytes(t.bytes_per_row) : "–")))))), "memory-tables", "the SingleStore tables using the most memory (Cluster Monitor, Memory)");
 }
 
 function memoryTab(d, names) {
@@ -852,12 +852,12 @@ function memoryTab(d, names) {
     x.databases.length ? h("div", { class: "s2-small s2-muted", style: { marginTop: "6px" } }, "By database: ",
       x.databases.slice(0, 8).map((db) => `${db.database} ${fmt.bytes(db.bytes + db.replica_bytes)}`).join(" · ")) : null,
     ...(x.pools.length ? [h("div", { class: "cm-section" }, h("h2", {}, "Resource pools")),
-      h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+      S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
         h("thead", {}, h("tr", {}, ["Pool", "Memory in use", "Memory limit", "Per query", "Running", "Queued"].map((c, i) => h("th", { class: i ? "num" : "" }, c)))),
         h("tbody", {}, x.pools.map((p) => h("tr", {},
           h("td", {}, p.pool), h("td", { class: "num" }, fmt.bytes(p.bytes)),
           h("td", { class: "num" }, p.memory_pct != null ? `${p.memory_pct}%` : "–"), h("td", { class: "num" }, p.query_memory_pct != null ? `${p.query_memory_pct}%` : "–"),
-          h("td", { class: "num" }, fmt.number(p.running)), h("td", { class: "num" }, fmt.number(p.queued)))))))] : [])];
+          h("td", { class: "num" }, fmt.number(p.running)), h("td", { class: "num" }, fmt.number(p.queued))))))), "memory-table", "SingleStore memory figures (Cluster Monitor, Memory)")] : [])];
 }
 
 const BL_COLS = [["UPLOADED_BYTES", "Upload"], ["BLOB_CACHE_DOWNLOADED_BYTES", "Fetch"], ["BLOB_CACHE_EVICTED_BYTES", "Evict"]];
@@ -877,8 +877,8 @@ function blTable(rows, first, firstLabel) {
       h("td", {}, r.rate_limited ? h("span", { class: "s2-badge warn" }, "rate limited") : (r.last_upload_results ?? []).join(", ")));
   });
   const cols = [firstLabel, "Upload /s", "Fetch /s", "Evict /s", "Uploaded", "Fetched", "Evicted", "GET / PUT /s", "Upload lag", "Last upload", "Pending req.", "Failed", "State"];
-  return h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
-    h("thead", {}, h("tr", {}, cols.map((c, i) => h("th", { class: i ? "num" : "" }, c)))), h("tbody", {}, body)));
+  return S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+    h("thead", {}, h("tr", {}, cols.map((c, i) => h("th", { class: i ? "num" : "" }, c)))), h("tbody", {}, body))), "bottomless", "SingleStore bottomless storage figures (Cluster Monitor, Bottomless)");
 }
 
 function bottomlessTab(d, names) {
@@ -906,28 +906,28 @@ function bottomlessTab(d, names) {
     blTable(x.databases, (r) => h("span", { title: [r.bucket, r.directory].filter(Boolean).join("/") }, r.database), "Database"),
     h("div", { class: "cm-section" }, h("h2", {}, "Engine's own rates"),
       h("span", { class: "s2-faint s2-small" }, "MV_BOTTOMLESS_SUMMARY_PER_NODE, as reported")),
-    h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+    S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
       h("thead", {}, h("tr", {}, ["Node", "Upload MB/s", "Fetch MB/s", "Evict MB/s", "API req/s", "Upload wait", "Last upload", "Object store"].map((c, i) => h("th", { class: i ? "num" : "" }, c)))),
       h("tbody", {}, x.nodes.filter((n) => n.engine).map((n) => h("tr", {},
         h("td", {}, names[n.id] ?? n.host), h("td", { class: "num" }, String(n.engine.upload_mb_s ?? "–")), h("td", { class: "num" }, String(n.engine.download_mb_s ?? "–")),
         h("td", { class: "num" }, String(n.engine.eviction_mb_s ?? "–")), h("td", { class: "num" }, String(n.engine.api_requests_s ?? "–")),
         h("td", { class: "num" }, String(n.engine.upload_queue_wait_s ?? "–")), h("td", { class: "num" }, String(n.engine.last_upload_result ?? "–")),
-        h("td", { class: "num" }, String(n.engine.object_store_availability ?? "–"))))))),
+        h("td", { class: "num" }, String(n.engine.object_store_availability ?? "–"))))))), "bottomless-databases", "SingleStore bottomless databases (Cluster Monitor, Bottomless)"),
     ev.length ? h("div", { class: "cm-section" }, h("h2", {}, "Blob cache events"),
       h("span", { class: "s2-faint s2-small" }, "The fetches and evictions the engine still keeps (MV_BLOB_CACHE_EVENTS)")) : null,
-    ev.length ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+    ev.length ? S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
       h("thead", {}, h("tr", {}, ["Node", "Fetches", "Fetched", "Avg fetch", "Max fetch", "Evictions", "Evicted"].map((c, i) => h("th", { class: i ? "num" : "" }, c)))),
       h("tbody", {}, ev.map((n) => { const f = n.events.fetch ?? {}, e = n.events.eviction ?? {}; return h("tr", {},
         h("td", {}, names[n.id] ?? n.host), h("td", { class: "num" }, fmt.number(f.count ?? 0)), h("td", { class: "num" }, bytesOrDash(f.bytes)),
         h("td", { class: "num" }, f.avg_fetch_ms != null ? `${fmt.number(f.avg_fetch_ms)} ms` : "–"), h("td", { class: "num" }, f.max_fetch_ms != null ? `${fmt.number(f.max_fetch_ms)} ms` : "–"),
-        h("td", { class: "num" }, fmt.number(e.count ?? 0)), h("td", { class: "num" }, bytesOrDash(e.bytes))); })))) : null,
+        h("td", { class: "num" }, fmt.number(e.count ?? 0)), h("td", { class: "num" }, bytesOrDash(e.bytes))); })))), "bottomless-events", "SingleStore bottomless events (Cluster Monitor, Bottomless)") : null,
     h("div", { class: "cm-section" }, h("h2", {}, "Stored in remote storage"),
       h("span", { class: "s2-faint s2-small" }, "MV_BOTTOMLESS_REMOTE_STATS queries the object store itself, so it only runs when you ask."),
       h("button", { class: "s2-btn", disabled: remote.status === "loading", onclick: loadRemote }, remote.status === "loading" ? h("span", { class: "s2-spinner" }) : null, "Measure remote storage")),
     remote.status === "error" ? S2.errorBox(remote.error) : null,
-    remote.status === "ok" ? S2.dataTable(["Database", "Total", "Blobs", "Log chunks", "Snapshots", "Other", "Complete"],
+    remote.status === "ok" ? S2.withTableActions(S2.dataTable(["Database", "Total", "Blobs", "Log chunks", "Snapshots", "Other", "Complete"],
       remote.data.databases.map((r) => ({ Database: r.database, Total: r.bytes, Blobs: r.blobs, "Log chunks": r.logs, Snapshots: r.snapshots, Other: r.other, Complete: r.incomplete ? "not yet (retry)" : "yes" })),
-      { maxHeight: "260px", render: { Total: fmt.bytes, Blobs: fmt.bytes, "Log chunks": fmt.bytes, Snapshots: fmt.bytes, Other: fmt.bytes } }) : null];
+      { maxHeight: "260px", render: { Total: fmt.bytes, Blobs: fmt.bytes, "Log chunks": fmt.bytes, Snapshots: fmt.bytes, Other: fmt.bytes } }), "remote-storage", "SingleStore remote storage per database (Cluster Monitor, Bottomless)") : null];
 }
 
 async function loadRemote() {
@@ -981,12 +981,12 @@ function ioNow(d, names) {
     return { n, m };
   });
   const iops = rows.some(({ m }) => (m?.read_iops ?? 0) + (m?.write_iops ?? 0) > 0);
-  return [h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+  return [S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
     h("thead", {}, h("tr", {}, ["Node", "Mount", "Read", "Write", ...(iops ? ["Read IOPS", "Write IOPS"] : [])].map((c, i) => h("th", { class: i > 1 ? "num" : "" }, c)))),
     h("tbody", {}, rows.map(({ n, m }) => h("tr", {},
       h("td", { title: n.host }, names[n.id]), h("td", { class: "s2-mono" }, m?.mount_point ?? "–"),
       h("td", { class: "num" }, mbText(MBs(m?.read_bps))), h("td", { class: "num" }, mbText(MBs(m?.write_bps))),
-      ...(iops ? [h("td", { class: "num" }, String(m?.read_iops ?? "–")), h("td", { class: "num" }, String(m?.write_iops ?? "–"))] : [])))))),
+      ...(iops ? [h("td", { class: "num" }, String(m?.read_iops ?? "–")), h("td", { class: "num" }, String(m?.write_iops ?? "–"))] : [])))))), "io-now", "SingleStore disk and network I/O per node right now (Cluster Monitor, I/O)"),
   iops];
 }
 
@@ -1006,8 +1006,8 @@ function blobWaitTable(ws, names) {
       h("td", { class: "num ago" }, agoText(w.ago_s)),
       h("td", { class: "sql", title: open ? "" : w.sql }, w.sql)));
   }
-  return h("div", { class: "s2-table-wrap cm-q-wrap recent" }, h("table", { class: "s2-table cm-q" },
-    h("thead", {}, h("tr", {}, ["Node", "Database", "Cache wait", "Runs", "Avg miss", "Avg time", "Last run", "Statement"].map((c) => h("th", { class: ["Cache wait", "Runs", "Avg miss", "Avg time", "Last run"].includes(c) ? "num" : "" }, c)))), body));
+  return S2.withTableActions(h("div", { class: "s2-table-wrap cm-q-wrap recent" }, h("table", { class: "s2-table cm-q" },
+    h("thead", {}, h("tr", {}, ["Node", "Database", "Cache wait", "Runs", "Avg miss", "Avg time", "Last run", "Statement"].map((c) => h("th", { class: ["Cache wait", "Runs", "Avg miss", "Avg time", "Last run"].includes(c) ? "num" : "" }, c)))), body)), "blob-waits", "SingleStore blob-cache waits (Cluster Monitor, I/O)");
 }
 
 function ioTab(d, names) {
@@ -1090,7 +1090,7 @@ function healthTab(d, names) {
 
     h("div", { class: "cm-section" }, h("h2", {}, `Nodes (${x.nodes.length})`),
       h("span", { class: "s2-faint s2-small" }, `MV_NODES, LEAVES, AGGREGATORS · redundancy_level ${x.settings.redundancy_level ?? "?"} · availability groups: ${Object.entries(x.availability_groups).map(([g, n]) => `${g} (${n} leaves)`).join(", ") || "–"}`)),
-    h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
+    S2.withTableActions(h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table cm-q" },
       h("thead", {}, h("tr", {}, ["Node", "Type", "Role", "State", "Runtime", "Group", "Pair", "Latency", "Version", "Up"].map((c) => h("th", { class: c === "Latency" ? "num" : "" }, c)))),
       h("tbody", {}, x.nodes.map((n) => h("tr", {},
         h("td", { title: `${n.host}:${n.port}` }, nodeName(n.id)),
@@ -1102,37 +1102,37 @@ function healthTab(d, names) {
         h("td", { class: "s2-mono" }, n.pair ?? "–"),
         h("td", { class: "num" }, n.latency_ms != null ? `${n.latency_ms < 1 ? n.latency_ms.toFixed(3) : n.latency_ms.toFixed(1)} ms` : "–"),
         h("td", {}, n.version ?? "–"),
-        h("td", {}, uptime(n.uptime_s))))))),
+        h("td", {}, uptime(n.uptime_s))))))), "health-nodes", "SingleStore node health (Cluster Monitor, Health)"),
 
     h("div", { class: "cm-section" }, h("h2", {}, `Databases and partitions (${x.databases.length})`),
       h("span", { class: "s2-faint s2-small" }, "MV_DISTRIBUTED_DATABASES_STATUS, DISTRIBUTED_PARTITIONS, MV_REPLICATION_MANAGEMENT_ORPHANS_STATE · problems first")),
-    h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table cm-q" },
+    S2.withTableActions(h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table cm-q" },
       h("thead", {}, h("tr", {}, ["Database", "Status", "Partitions", "Masters", "Replicas", "Online", "Replicating", "Recovering", "Pending", "Offline", "Unrecoverable", "Orphans"]
         .map((c, i) => h("th", { class: i > 1 ? "num" : "" }, c)))),
       h("tbody", {}, x.databases.map((r) => h("tr", {},
         h("td", {}, r.database),
         h("td", {}, h("span", { class: `s2-badge ${r.summary === "healthy" ? "ok" : r.summary === "offline" ? "err" : "warn"}` }, r.summary || "?")),
         ...["partitions", "masters", "replicas", "online", "replicating", "recovering", "pending", "offline", "unrecoverable", "orphans"].map((k) =>
-          h("td", { class: `num ${["offline", "unrecoverable", "orphans"].includes(k) && r[k] ? "verylong" : ""}` }, String(r[k] ?? "–")))))))),
+          h("td", { class: `num ${["offline", "unrecoverable", "orphans"].includes(k) && r[k] ? "verylong" : ""}` }, String(r[k] ?? "–")))))))), "health-partitions", "SingleStore partition health (Cluster Monitor, Health)"),
 
     x.replication.length ? h("div", { class: "cm-section" }, h("h2", {}, "Replication to other clusters"),
       h("span", { class: "s2-faint s2-small" }, "MV_AGGREGATED_REPLICATION_STATUS")) : null,
-    x.replication.length ? S2.dataTable(["Database", "Secondary", "State", "LSN lag", "Lag MB", "Catch-up s"],
+    x.replication.length ? S2.withTableActions(S2.dataTable(["Database", "Secondary", "State", "LSN lag", "Lag MB", "Catch-up s"],
       x.replication.map((r) => ({ Database: r.database, Secondary: r.secondary, State: `${r.primary_state} → ${r.secondary_state}`,
-        "LSN lag": r.lsn_lag, "Lag MB": r.volume_lag_mb, "Catch-up s": r.catchup_s })), { maxHeight: "220px" }) : null,
+        "LSN lag": r.lsn_lag, "Lag MB": r.volume_lag_mb, "Catch-up s": r.catchup_s })), { maxHeight: "220px" }), "replication", "SingleStore replication lag (Cluster Monitor, Health)") : null,
 
     h("div", { class: "cm-section" }, h("h2", {}, `Events (${evs.length})`),
       h("span", { class: "s2-faint s2-small" }, "MV_EVENTS: the cluster keeps its last 1,028 events (a node restart drops that node's)"),
       h("span", { class: "s2-spacer" }),
       seg("Events to show", [["problems", "Warnings and errors"], ["all", "All"]], state.healthEvents, (k) => { state.healthEvents = k; render(); })),
-    evs.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table cm-q cm-ev" },
+    evs.length ? S2.withTableActions(h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table cm-q cm-ev" },
       h("thead", {}, h("tr", {}, ["When", "Severity", "Event", "Node", "Details"].map((c) => h("th", {}, c)))),
       h("tbody", {}, evs.map((e) => h("tr", { title: e.help ?? "" },
         h("td", { class: "ago", title: String(e.time ?? "") }, agoText(e.ago_s)),
         h("td", {}, h("span", { class: `s2-badge ${SEV_BADGE[e.severity] ?? "plain"}` }, e.severity)),
         h("td", { class: "s2-mono" }, e.type),
         h("td", {}, nodeName(e.node_id)),
-        h("td", { class: "det", title: e.help ?? "" }, eventDetails(e.details))))))) :
+        h("td", { class: "det", title: e.help ?? "" }, eventDetails(e.details))))))), "cluster-events", "SingleStore cluster events (Cluster Monitor, Health)") :
       h("div", { class: "s2-empty" }, state.healthEvents === "all" ? "No events recorded" : "No warnings or errors among the recorded events"),
 
     h("div", { class: "cm-section" }, h("h2", {}, "License and version")),
@@ -1239,13 +1239,13 @@ function backupsTab() {
     errs.length ? h("div", { class: "s2-small s2-faint" }, "Couldn't read: ", errs.map(([k, v]) => `${k} (${v})`).join("; ")) : null,
     issueList(x.issues, x.docs.backup, "Cluster Monitor backup overview"),
     x.running.length ? h("div", { class: "cm-section" }, h("h2", {}, `Running now (${x.running.length})`)) : null,
-    x.running.length ? S2.dataTable(["Database", "Status", "Rowstore", "Columnstore", "Step left", "Target"],
+    x.running.length ? S2.withTableActions(S2.dataTable(["Database", "Status", "Rowstore", "Columnstore", "Step left", "Target"],
       x.running.map((r) => ({ Database: r.database, Status: r.status, Rowstore: r.rowstore_pct != null ? `${r.rowstore_pct}%` : "–",
         Columnstore: r.columnstore_pct != null ? `${r.columnstore_pct}%` : "–", "Step left": r.step_remaining_s != null ? fmt.duration(r.step_remaining_s) : "–", Target: r.target })),
-      { maxHeight: "200px" }) : null,
+      { maxHeight: "200px" }), "backups-running", "SingleStore backups running now (Cluster Monitor, Backups)") : null,
     h("div", { class: "cm-section" }, h("h2", {}, `Per database (${x.databases.length})`),
       h("span", { class: "s2-faint s2-small" }, `${x.total} backup${x.total === 1 ? "" : "s"} recorded, ${x.failed_total} failed`)),
-    h("div", { class: "s2-table-wrap", style: { maxHeight: "380px" } }, h("table", { class: "s2-table cm-q" },
+    S2.withTableActions(h("div", { class: "s2-table-wrap", style: { maxHeight: "380px" } }, h("table", { class: "s2-table cm-q" },
       h("thead", {}, h("tr", {}, ["Database", "State", "Last good backup", "Age", "Type", "Size", "Took", "Backups", "Failed", "Last failure"].map((c, i) => h("th", { class: [3, 5, 6, 7, 8].includes(i) ? "num" : "" }, c)))),
       h("tbody", {}, x.databases.map((r) => {
         const ls = r.last_success, lf = r.last_failure;
@@ -1261,11 +1261,11 @@ function backupsTab() {
           h("td", { class: "num" }, String(r.backups)),
           h("td", { class: `num ${r.failures ? "verylong" : ""}` }, String(r.failures)),
           h("td", { title: lf?.error ?? "" }, lf ? `${lf.end ?? lf.start}${lf.error_code ? ` · error ${lf.error_code}` : ""}` : "–"));
-      })))),
+      })))), "backup-databases", "SingleStore databases and their last backup (Cluster Monitor, Backups)"),
     h("div", { class: "cm-section" }, h("h2", {}, "History"), h("span", { class: "s2-faint s2-small" }, "newest first, up to 200")),
-    x.history.length ? S2.dataTable(["Finished", "Database", "Status", "Type", "Size", "Took", "Partitions", "Path", "Error"],
+    x.history.length ? S2.withTableActions(S2.dataTable(["Finished", "Database", "Status", "Type", "Size", "Took", "Partitions", "Path", "Error"],
       x.history.map((r) => ({ Finished: r.end ?? r.start, Database: r.database, Status: r.status, Type: r.type ?? "", Size: mbBytes(r.size_mb),
-        Took: r.duration_s != null ? fmt.duration(r.duration_s) : "–", Partitions: r.partitions, Path: r.path, Error: r.error ?? "" })), { maxHeight: "320px" })
+        Took: r.duration_s != null ? fmt.duration(r.duration_s) : "–", Partitions: r.partitions, Path: r.path, Error: r.error ?? "" })), { maxHeight: "320px" }), "backup-history", "SingleStore backup history (Cluster Monitor, Backups)")
       : h("div", { class: "s2-card", style: { padding: "14px 16px" } },
         h("div", {}, h("strong", {}, "No backups recorded on this cluster.")),
         h("div", { class: "s2-small s2-muted", style: { marginTop: "6px" } },

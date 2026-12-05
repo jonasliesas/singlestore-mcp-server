@@ -111,3 +111,24 @@ def test_home_and_command_palette(ui, app_url) -> None:
     ws.locator(".ws-pal input").press("Escape")
     assert wait_js(ws, "!document.querySelector('.ws-pal-layer') || document.querySelector('.ws-pal-layer').hidden", 10)
     assert not errors.drain()
+
+
+def test_table_data_reads_a_rendered_table(ui, app_url) -> None:
+    """S2.tableData (behind the Cluster Monitor's smaller tables' Export CSV / Ask Claude): header and body cells as
+    text, detail rows spanning the table left out."""
+    page, errors = ui
+    page.route("**/call", lambda r: _ok(r, PIPES) if _name(r) in ("pipeline_monitor", "pipeline_monitor_data") else r.continue_())
+    page.goto(app_url("pipeline_monitor", {}), wait_until="domcontentloaded")
+    f = app_frame(page, 30)
+    got = f.evaluate("""() => {
+      const h = S2.h;
+      const t = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Node"), h("th", {}, "Used"))),
+        h("tbody", {}, h("tr", {}, h("td", {}, "leaf-1"), h("td", {}, "12 GB")),
+          h("tr", {}, h("td", { colspan: "2" }, "details")), h("tr", {}, h("td", {}, "leaf-2"), h("td", {}, "3 GB"))));
+      const wrap = S2.withTableActions(h("div", {}, t), "x", "y");
+      document.body.append(wrap);
+      return { d: S2.tableData(wrap), buttons: wrap.querySelectorAll(".s2-table-actions button").length };
+    }""")
+    assert got["d"] == {"columns": ["Node", "Used"], "rows": [["leaf-1", "12 GB"], ["leaf-2", "3 GB"]]}
+    assert got["buttons"] == 2
+    assert not errors.drain()

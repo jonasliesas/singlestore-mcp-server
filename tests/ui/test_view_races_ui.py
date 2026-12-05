@@ -83,6 +83,7 @@ def test_details_stay_open_and_a_click_is_not_lost_while_a_capture_polls(ui, stu
     f.get_by_role("button", name="Start test").click()
     assert wait_js(f, "/Capturing «first»/.test(document.body.innerText)", 10), text(f)[:600]
     f.get_by_role("button", name="Stop now").click()
+    f.locator(".s2-danger-dlg .s2-danger-ok").click()  # Stop asks first (S2.confirmDanger)
     assert wait_js(f, "/Tests \\(1\\)/.test(document.body.innerText) && /Each traced run/.test(document.body.innerText)", 20), text(f)[:1200]
 
     # Open the traced runs (closed: not a full-text test), a statement and its plan-cache text.
@@ -112,6 +113,7 @@ def test_details_stay_open_and_a_click_is_not_lost_while_a_capture_polls(ui, stu
         pass
     page.wait_for_timeout(200)
     page.mouse.up()
+    f.locator(".s2-danger-dlg .s2-danger-ok").click()  # the dialog stays put across the poll's re-render
     assert wait_js(f, "/Tests \\(2\\)/.test(document.body.innerText)", 20), text(f)[:1200]
     assert not errors.drain()
 
@@ -148,17 +150,19 @@ def test_a_double_click_saves_once_and_remove_asks_first(ui, studio) -> None:
     page.wait_for_timeout(500)
     assert [c["name"] for c in calls].count("saved_sql_save") == 1, calls
 
-    # The Saved tab: "Remove" asks first (a second click), like "Delete test".
+    # The Saved tab: "Remove" asks first (the shared danger dialog); Cancel keeps it.
     page.goto(studio("query_history", {"tab": "saved"}), wait_until="domcontentloaded")
     f = app_frame(page, 30)
     assert wait_js(f, "/Saved statements \\(1\\)/.test(document.body.innerText)", 20), text(f)[:600]
     f.get_by_text("orders WHERE region = 'north'", exact=False).first.click()
     f.get_by_role("button", name="Remove").click()
-    assert wait_js(f, "/Click again to remove it/.test(document.body.innerText)", 5)
+    assert wait_js(f, "!!document.querySelector('.s2-danger-dlg')", 5)
+    f.locator(".s2-danger-dlg").get_by_role("button", name="Cancel").click()
     page.wait_for_timeout(300)
     assert "saved_sql_remove" not in [c["name"] for c in calls]
     assert "Saved statements (1)" in text(f)
-    f.get_by_role("button", name="Click again to remove it").click()
+    f.get_by_role("button", name="Remove").click()
+    f.locator(".s2-danger-dlg .s2-danger-ok").click()
     assert wait_js(f, "/Saved statements \\(0\\)/.test(document.body.innerText)", 10), text(f)[:800]
     assert not errors.drain()
 
@@ -178,6 +182,7 @@ def test_a_running_test_shows_its_top_statements_and_two_tests_compare(ui, studi
             assert wait_js(f, "!!document.querySelector('[aria-label=\"Top statements so far\"]') && "
                               "/SELECT a FROM fast WHERE id = @/.test(document.querySelector('[aria-label=\"Top statements so far\"]').innerText)", 15), text(f)[:1500]
         f.get_by_role("button", name="Stop now").click()
+        f.locator(".s2-danger-dlg .s2-danger-ok").click()
         assert wait_js(f, f"/Test «{name}» saved/.test(document.body.innerText) || /Tests \\({'1' if name == 'one' else '2'}\\)/.test(document.body.innerText)", 20), text(f)[:800]
         assert wait_js(f, f"/Tests \\({'1' if name == 'one' else '2'}\\)/.test(document.body.innerText)", 20), text(f)[:800]
     assert {c["name"] for c in calls} >= {"capture_status"}

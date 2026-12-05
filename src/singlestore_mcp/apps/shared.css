@@ -249,6 +249,7 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--s2-r
 
 /* S2.tableActions: Export CSV + Ask Claude next to a table of data. */
 .s2-table-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.s2-table-actions-bar { display: flex; justify-content: flex-end; margin: 2px 0 4px; }
 
 /* Presenter mode (S2.presenter): bigger text for projectors; masked form fields are blurred until focused. */
 /* The outermost Studio page zooms (the Workspace, or a view opened on its own); views inside the Workspace

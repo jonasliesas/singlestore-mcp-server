@@ -247,14 +247,11 @@ review polish round on branch `claude/polish`).
   rail) and the Ctrl+K command palette (also from inside a view and in the browser); Schema Explorer "Who uses it" tab
   (users, sources, top statements from the history store + plan cache); Create / Edit pipeline form in the Pipeline
   Monitor (server-built SQL, credentials masked as ***, confirm, optional TEST … LIMIT 10, Start as its own step);
-  Export CSV + Ask Claude on the data tables (`S2.tableActions`); one danger confirmation (`S2.confirmDanger`). Left:
-  Query History and Alerts still use `S2.confirmInline` for their clears / stops (and lack `S2.tableActions` on some
-  tables); `history_store.mask_secrets` doesn't mask `account_key` / `aws_access_key_id` / `aws_secret_access_key`
-  (the form's statements carry the `/* s2-pipeline-form */` marker, so the store doesn't keep them).
+  Export CSV + Ask Claude on the data tables (`S2.tableActions`); one danger confirmation (`S2.confirmDanger`),
+  also in Query History and Alerts; `history_store.mask_secrets` also masks cloud keys, SAS signatures (`sig=`), Kafka
+  passwords and every value in a pipeline's CREDENTIALS (stored rows masked again once).
 
 ## Backlog
-- From the 2026-12-05 review, not done yet: Query History / Alerts onto `S2.confirmDanger` + `S2.tableActions`;
-  Export CSV / Ask Claude on the Cluster Monitor's smaller tabs (memory, disk, health, backups).
 - **History tools round (2026-12-05, branch `claude/history-tools`)**: compare two tests, saved-statement slowdown
   alert, alerts checked by the collector in the server version, live top statements during a capture, test captures
   with a SAS Viya user (CAS sessions list + audit, by time). **Check on Zeus:** a VA report opened by another user

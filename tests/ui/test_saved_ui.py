@@ -88,6 +88,7 @@ def test_a_test_capture_with_full_text_is_listed_as_a_test(ui, studio) -> None:
     _click(f, "Start with full text")
     assert wait_js(f, "/Capturing «SAS report»/.test(document.body.innerText)", 10), text(f)[:600]
     _click(f, "Stop now")
+    f.locator(".s2-danger-dlg .s2-danger-ok").click()  # Stop asks first
     assert wait_js(f, "/Tests \\(1\\)/.test(document.body.innerText) && /SAS report/.test(document.body.innerText)", 20), text(f)[:800]
     # The finished test opens: the fast statement (plan cache, 3 runs, with the full text the process list saw) and the
     # traced run.

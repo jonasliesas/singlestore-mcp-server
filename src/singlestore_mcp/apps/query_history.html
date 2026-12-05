@@ -604,7 +604,16 @@ function renderList() {
       for (const e of [...g.runs].sort((a, b) => runTime(b) - runTime(a)).slice(0, 200)) body.append(runRow(e, true));
     }
   }
-  fill(listEl, h("div", { class: "s2-table-wrap qh-list" },
+  const csvRows = () => items.map((it) => it.kind === "run"
+    ? ["run", it.e.finished, 1, it.e.ms, null, null, it.e.user, it.e.database, it.e.category, it.e.origin, it.e.rows, it.e.ok ? 0 : 1, maskSecrets(it.e.sql)]
+    : it.kind === "plan"
+      ? ["plan cache", it.p.last_executed, it.p.runs, it.p.avg_ms, null, null, null, it.p.database, null, it.p.origin, it.p.rows, it.p.failed, maskSecrets(it.p.sql)]
+      : ["statement", it.latest.finished, it.count, it.avg, it.p95, it.max, it.users.join(" "), it.latest.database, it.latest.category, it.latest.origin, it.rows, it.failed, maskSecrets(it.latest.sql)]);
+  fill(listEl, h("div", { style: { display: "flex", justifyContent: "flex-end", margin: "0 0 4px" } },
+    S2.tableActions({ name: "query-history", what: "SingleStore's query history (Query History, the rows the filters show)",
+      get: () => ({ columns: ["Kind", "Finished", "Runs", "Avg or duration ms", "p95 ms", "Max ms", "Users", "Database", "Type", "Source", "Rows", "Failed", "SQL"], rows: csvRows() }),
+      question: "Which of these statements cost the most, what do they have in common, and what should I tune first?" })),
+  h("div", { class: "s2-table-wrap qh-list" },
     h("table", { class: "s2-table qh-table" },
       h("thead", {}, h("tr", {}, sortHead("finished", "Finished"), sortHead("runs", "Runs", true, "Runs in the list (grouped rows); plan cache rows: every execution"),
         sortHead("ms", "Duration", true, "Single runs: duration; groups: average (p95, max); plan cache: average"), h("th", {}, "User"), h("th", {}, "Database"),
@@ -1391,7 +1400,7 @@ function captureCard() {
           : c.state === "finishing" ? ` Finishing «${c.name}»: reading the plan cache and the runs${c.full_text ? ", then setting the event trace back" : ""}…`
           : ` Capturing «${c.name}»: ${fmt.duration(c.left_s)} left · ${fmt.number(c.seen)} statements seen running so far` +
             (c.viya_user ? ` · SAS Viya user ${c.viya_user}: ${fmt.number(c.viya_events ?? 0)} CAS action / audit events` : ""),
-        c.state === "capturing" ? h("button", { class: "s2-btn", onclick: stopCapture }, "Stop now") : null),
+        c.state === "capturing" ? h("button", { class: "s2-btn danger", onclick: async () => { if (await S2.confirmDanger({ title: "Stop the capture now?", detail: "The test ends early: what it captured so far is kept as the test.", confirmLabel: "Stop capture" })) stopCapture(); } }, "Stop now") : null),
       s.pollError ? h("div", { class: "s2-error", style: { marginTop: "8px" } },
         `Couldn't read the test's status (${s.pollError.message ?? s.pollError}); trying again every ${Math.round(Math.min(30000, 2000 * 2 ** s.pollErrors) / 1000)} s.`) : null,
       h("p", { class: "s2-small s2-faint" }, "Run what you want to capture now (SAS jobs, reports, the application). The test is saved here when it ends, also if you close this window."),
@@ -1692,8 +1701,9 @@ function testBlock(sum) {
               onclick: (e) => testToWorkload(sum, e.currentTarget) }, "→ Workload"),
             h("button", { class: "s2-btn", title: "The test's statements as CSV (runs, failed, ms, database, SQL, full text)",
               onclick: () => S2.download(`test-${sum.name.replace(/[^\w.-]+/g, "_").slice(0, 40)}.csv`, testCsv(t.data), "text/csv") }, "Export CSV"),
-            h("button", { class: "s2-btn ghost", onclick: () => { if (s.confirmDelete === sum.id) deleteTest(sum.id); else { s.confirmDelete = sum.id; renderSaved(); } } },
-              s.confirmDelete === sum.id ? "Click again to delete this test" : "Delete test"))] : null) : null);
+            h("button", { class: "s2-btn ghost danger", onclick: async () => {
+              if (await S2.confirmDanger({ title: `Delete the test "${sum.name}"?`, detail: "Its captured statements and numbers are removed (the saved statements stay). This can't be undone.", confirmLabel: "Delete test" })) deleteTest(sum.id);
+            } }, "Delete test"))] : null) : null);
 }
 
 function savedItems() {
@@ -1720,10 +1730,10 @@ function savedItems() {
           h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(it.sql); } }, "Copy SQL"),
           editorButton(it.sql, it.database),
           h("button", { class: "s2-btn ghost", title: "The Queries tab, showing only saved statements", onclick: () => { state.savedOnly = true; setTab("queries"); } }, "Show runs in the history"),
-          h("button", { class: "s2-btn ghost", onclick: (e) => {
+          h("button", { class: "s2-btn ghost danger", onclick: async (e) => {
             e.stopPropagation();
-            if (s.confirmRemove === it.id) removeSaved(it); else { s.confirmRemove = it.id; renderSaved(); }
-          } }, s.confirmRemove === it.id ? "Click again to remove it" : "Remove")))));
+            if (await S2.confirmDanger({ title: "Remove this saved statement?", detail: "It leaves the Saved tab and loses its star; its runs stay in the history.", sql: it.sql, confirmLabel: "Remove" })) removeSaved(it);
+          } }, "Remove")))));
     }
   }
   return h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
@@ -1744,7 +1754,9 @@ function renderSaved() {
     pend && d.restore_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } },
       `The event trace was set to trace every query and isn't set back yet (${d.restore_error}). The Studio sets it back at its next start or full-text test, only on that cluster; an admin can also run: ${pend.sql} `,
       h("button", { class: "s2-btn", onclick: async (e) => {
-        e.currentTarget.disabled = true;
+        const btn = e.currentTarget;
+        if (!(await S2.confirmDanger({ title: "Set the event trace back now?", detail: "The cluster's event trace goes back to how it was before the full-text test (a cluster-wide setting).", sql: pend.sql, confirmLabel: "Set it back" }))) return;
+        btn.disabled = true;
         try {
           const r = await S2.callTool("saved_sql_restore_trace", {});
           S2.toast(r.pending_restore ? `Not set back: ${r.restore_error}` : "The event trace is set back", r.pending_restore ? "err" : "ok");
@@ -1756,7 +1768,10 @@ function renderSaved() {
     h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
     compareCard(),
     (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),
-    h("h2", { class: "qh-h2" }, `Saved statements (${(d.items ?? []).length})`),
+    h("h2", { class: "qh-h2", style: { display: "flex", alignItems: "center", gap: "8px" } }, `Saved statements (${(d.items ?? []).length})`, h("span", { style: { flex: "1" } }),
+      (d.items ?? []).length ? S2.tableActions({ name: "saved-statements", what: "the saved SingleStore statements (Query History → Saved)",
+        get: () => ({ columns: ["Saved", "From", "Database", "Runs", "Avg ms", "SQL"],
+          rows: d.items.map((it) => [it.saved, it.source, it.database, it.stats?.runs, it.stats?.avg_ms, maskSecrets(it.sql)]) }) }) : null),
     savedItems());
 }
 // Re-renders on the capture's poll: hold them while a button is pressed, or the click is lost (S2.holdWhilePressed).
@@ -1866,7 +1881,10 @@ function renderUsage() {
   const users = [...d.users].sort((a, b) => (ukey[u.sortU] ?? ukey.ms)(b) - (ukey[u.sortU] ?? ukey.ms)(a));
   const period = u.days ? `the last ${USAGE_DAYS.find(([v]) => v === u.days)?.[1] ?? `${u.days} days`}` : "everything stored";
   const tableCard = h("section", { class: "s2-card qh-adv-work" },
-    h("h2", {}, "Most used tables"),
+    h("h2", { style: { display: "flex", alignItems: "center", gap: "8px" } }, "Most used tables", h("span", { style: { flex: "1" } }),
+      tables.length ? S2.tableActions({ name: "most-used-tables", what: `the most used SingleStore tables over ${period} (Query History → Usage)`,
+        get: () => ({ columns: ["Database", "Table", "Executions", "Exec ms", "Avg ms", "Traced runs", "Traced ms", "Statements", "Last used", "Users", "Sources"],
+          rows: tables.map((t) => [t.database, t.table, t.execs, t.exec_ms, t.avg_exec_ms ?? t.avg_ms, t.runs, t.ms, t.statements, t.last, t.users.join(" "), t.origins.join(" ")]) }) }) : null),
     h("div", { class: "s2-small s2-faint", style: { marginBottom: "6px" } },
       `Over ${period}. Executions and time come from the plan cache: every run of every statement that names the table, however short (copied locally each refresh, since ${d.plans_since ? when(d.plans_since) : "now"}). `,
       `Traced runs come from the query history: statements of ${fmt.number(thr)} ms or more, and failures, with their users. `,
@@ -1889,7 +1907,10 @@ function renderUsage() {
         h("td", {}, t.origins.join(", ")))))))
       : h("div", { class: "s2-small s2-muted" }, "No tables in this period."));
   const userCard = h("section", { class: "s2-card qh-adv-work" },
-    h("h2", {}, "Most active users"),
+    h("h2", { style: { display: "flex", alignItems: "center", gap: "8px" } }, "Most active users", h("span", { style: { flex: "1" } }),
+      users.length ? S2.tableActions({ name: "most-active-users", what: `the most active SingleStore users over ${period} (Query History → Usage)`,
+        get: () => ({ columns: ["User", "Queries", "Total ms", "Avg ms", "Max ms", "Failed", "Databases", "Statements", "Last active"],
+          rows: users.map((x) => [x.user, x.queries, x.ms, x.avg_ms, x.max_ms, x.failed, x.databases.join(" "), x.statements, x.last]) }) }) : null),
     h("div", { class: "s2-small s2-faint", style: { marginBottom: "6px" } },
       `Over ${period}, from the traced runs (statements of ${fmt.number(thr)} ms or more, and failures): the plan cache records no user. Click a user to see their queries.`),
     users.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table qh-usage-table" },
@@ -2100,7 +2121,9 @@ function renderTrends() {
       trendChart("p95 duration", per, series, (p) => p.p95_ms / 1000, (v) => fmt.duration(v), "line", t.hourly, (p) => pickBucket(p, false))),
     trendRuns(),
     h("section", { class: "s2-card qh-adv-work" },
-      h("h2", {}, "Slower than before"),
+      h("h2", { style: { display: "flex", alignItems: "center", gap: "8px" } }, "Slower than before", h("span", { style: { flex: "1" } }),
+        d.slower.length ? S2.tableActions({ name: "slower-than-before", what: "SingleStore query shapes that got slower (median of the last 7 days against the 7 days before)",
+          get: () => ({ columns: ["Before ms", "Last 7 days ms", "Ratio", "Runs", "Runs before", "Query"], rows: d.slower.map((s) => [s.before_ms, s.median_ms, s.ratio, s.runs, s.runs_before, maskSecrets(s.sample)]) }) }) : null),
       h("div", { class: "s2-small s2-faint", style: { marginBottom: "6px" } }, "Per query shape: the median duration in the last 7 days against the 7 days before (at least 1.5× and 1 s slower). Click one to see its runs."),
       d.slower.length ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-tr-table" },
         h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Before"), h("th", { class: "num" }, "Last 7 days"), h("th", { class: "num" }, "Slower"), h("th", { class: "num" }, "Runs"), h("th", {}, "Query"))),
@@ -2108,7 +2131,9 @@ function renderTrends() {
           h("td", { class: "num" }, h("span", { class: "s2-badge err plain" }, `${s.ratio}×`)), h("td", { class: "num", title: `${s.runs_before} runs the week before` }, `${s.runs} / ${s.runs_before}`)])))))
         : h("div", { class: "s2-small s2-muted" }, "No query shape got markedly slower.")),
     h("section", { class: "s2-card qh-adv-work" },
-      h("h2", {}, "New heavy queries"),
+      h("h2", { style: { display: "flex", alignItems: "center", gap: "8px" } }, "New heavy queries", h("span", { style: { flex: "1" } }),
+        d.new_heavy.length ? S2.tableActions({ name: "new-heavy-queries", what: "new heavy SingleStore query shapes (first seen in the last 7 days)",
+          get: () => ({ columns: ["Median ms", "Total ms", "Runs", "Query"], rows: d.new_heavy.map((s) => [s.median_ms, s.total_ms, s.runs, maskSecrets(s.sample)]) }) }) : null),
       h("div", { class: "s2-small s2-faint", style: { marginBottom: "6px" } }, `Shapes first seen in the last 7 days with over a minute of runtime in total${d.oldest ? ` (the local copy starts ${when(d.oldest)})` : ""}.`),
       d.new_heavy.length ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-tr-table" },
         h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Median"), h("th", { class: "num" }, "Total"), h("th", { class: "num" }, "Runs"), h("th", {}, "Query"))),
@@ -2294,11 +2319,17 @@ function renderCompare() {
           : `${job.state === "done" ? "Finished" : job.state === "cancelled" ? "Stopped" : "Failed"}: ${job.done_runs} of ${job.total_runs} runs in ${fmt.duration(job.elapsed_s)}`,
         h("span", { class: "s2-spacer" }),
         running ? h("button", { class: "s2-btn danger", disabled: job.cancelling, onclick: async () => {
+          if (!(await S2.confirmDanger({ title: "Stop the comparison?", detail: "The running query is cancelled (KILL QUERY); the runs done so far are kept.", confirmLabel: "Stop" }))) return;
           try { c.job = await S2.callTool("query_history_compare_cancel", { job_id: job.id }); } catch (err) { S2.toast(err.message, "err"); }
           renderCompare(); } }, job.cancelling ? "Stopping…" : "Stop")
           : h("button", { class: "s2-btn", onclick: () => { c.job = null; renderCompare(); } }, "New comparison")),
       running ? h("div", { class: "qh-prog" }, h("span", { style: { width: `${pct}%` } })) : null,
       job.error ? S2.errorBox(job.error) : null,
+      running ? null : h("div", { style: { display: "flex", justifyContent: "flex-end" } }, S2.tableActions({ name: "old-vs-new-table",
+        what: "a before/after comparison of the same queries on an old and a new SingleStore table (median server times)",
+        get: () => ({ columns: ["Old median ms", "New median ms", "Old rows", "New rows", "Rows match", "Status", "Errors", "Query"],
+          rows: job.queries.map((q) => [q.old_median_ms, q.new_median_ms, q.old_rows, q.new_rows, q.rows_match, q.status, q.errors.join("; "), maskSecrets(q.sql)]) }),
+        question: "Did the new table help? Which queries got faster or slower, and why might that be?" })),
       h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table" },
         h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Old (median)"), h("th", { class: "num" }, "New (median)"), h("th", { class: "num" }, "Speed-up"),
           h("th", {}, "Rows"), h("th", {}, "Status"), h("th", {}, "Query"))),
