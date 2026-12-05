@@ -484,11 +484,15 @@ def workload_define(
         arrivals: "even" (fixed spacing) or "random" (Poisson arrivals at the same average rate).
         think_ms: Pause between statements per worker (pacing "max").
         fetch_rows: Read every result row (off measures just the execute time, not the time to read rows back).
-        allow_writes: Allow statements other than SELECT / WITH (they run repeatedly: use a test table).
-        trace_all: Turn on full query tracing on the cluster for the run, so every statement (not just those
-            over the trace threshold) shows up in Query History afterwards. Affects the whole cluster.
+        allow_writes: Must stay false here. Statements other than SELECT / WITH, run again and again, change the
+            cluster: the user turns that on in the Workload view (and starts such a workload there).
+        trace_all: Must stay false here. Tracing every query changes the cluster-wide event trace: the user turns
+            it on in the Workload view.
         original_name: The workload's current name when renaming it.
     """
+    if allow_writes or trace_all:
+        raise ValueError(f"{'allow_writes' if allow_writes else 'trace_all'} changes the cluster, so only the user can turn "
+                         "it on: in the Workload view (open it with the workload tool), where the workload is then run too.")
     w = workload_mod.save({"name": name, "description": description, "database": database, "statements": statements,
                  "settings": {"pacing": pacing, "concurrency": concurrency, "duration_s": duration_s, "timeout_s": timeout_s,
                               "arrivals": arrivals, "think_ms": think_ms, "fetch_rows": fetch_rows,

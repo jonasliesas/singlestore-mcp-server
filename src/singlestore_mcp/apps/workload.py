@@ -78,10 +78,26 @@ def workload_run(name: str, label: str = "", duration_s: int | None = None, conc
         label: A short label for this run.
         duration_s: Override the workload's duration for this run.
         concurrency: Override the number of connections for this run.
+
+    A workload the user set to allow writes or to trace every query is started only in the Workload view.
     """
-    r = wl.start(name, label, duration_s, concurrency)
+    st = wl.get(name)["settings"]
+    if st.get("allow_writes") or st.get("trace_all"):
+        raise ValueError(f"{name!r} {'allows writes' if st.get('allow_writes') else 'traces every query on the cluster'}, "
+                         "so only the user starts it: in the Workload view (open it with the workload tool).")
+    return _started(name, wl.start(name, label, duration_s, concurrency))
+
+
+def _started(name: str, r: dict[str, Any]) -> CallToolResult:
     return tool_result(f"Started run {r['id']} of {name!r} for {r['duration_s']} s with {r['settings']['concurrency']} "
                        "connection(s). Check it with workload_status.", r)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+def workload_start(name: str, label: str = "") -> CallToolResult:
+    """Start a run from the Workload view (the user's Run click; also workloads that allow writes or trace every
+    query, which the user turned on there)."""
+    return _started(name, wl.start(name, label))
 
 
 

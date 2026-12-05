@@ -189,7 +189,7 @@ async function fromHistory(btn) {
 async function start() {
   if (state.dirty) { await save(); if (state.dirty) return; }
   try {
-    const r = await S2.callTool("workload_run", { name: state.sel, label: state.label });
+    const r = await S2.callTool("workload_start", { name: state.sel, label: state.label });
     state.label = "";
     state.tab = "run";
     follow(r.id);
