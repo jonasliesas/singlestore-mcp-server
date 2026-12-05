@@ -89,7 +89,7 @@ def _file():
 
 
 def _fresh() -> dict[str, Any]:
-    return {"rules": copy.deepcopy(DEFAULT_RULES), "settings": dict(DEFAULT_SETTINGS), "alerts": [], "watermarks": {}}
+    return {"rules": copy.deepcopy(DEFAULT_RULES), "settings": dict(DEFAULT_SETTINGS), "alerts": [], "watermarks": {}, "checked_at": {}}
 
 
 def _load() -> None:
@@ -119,6 +119,7 @@ def _load() -> None:
     state["settings"].update({k: v for k, v in (data.get("settings") or {}).items() if k in DEFAULT_SETTINGS})
     state["alerts"] = [a for a in data.get("alerts") or [] if isinstance(a, dict) and a.get("key")]
     state["watermarks"] = data.get("watermarks") or {}
+    state["checked_at"] = data.get("checked_at") or {}
     _state, _mtime = state, mtime
 
 
@@ -473,9 +474,8 @@ def check_once() -> dict[str, Any]:
                 return name, [], f"{name}: {str(exc)[:300]}"
         return run
 
-    results = db.parallel(*[guarded(n, f) for n, f in tasks]) if tasks else []
-    # Keep a durable copy of the history for the Trends tab (cheap: only new events).
-    history_store.safe_sync()
+    # With the checks: a durable copy of the history for the Trends tab (cheap: only new events; never raises).
+    results = db.parallel(*[guarded(n, f) for n, f in tasks], history_store.safe_sync)[:-1]
     found = [f for _, items, _ in results for f in items]
     errors = [e for _, _, e in results if e]
     # Every cluster check failed (the trend check is local: it doesn't say whether the cluster answers).
@@ -508,6 +508,7 @@ def check_once() -> dict[str, Any]:
                     for k, v in {**stored, **mark}.items()}
         _record(found, source, checked)
         _state["watermarks"][source] = {**(_state["watermarks"].get(source) or {}), **mark}
+        _state.setdefault("checked_at", {})[source] = time.time()
         _save()
     _status.update(last_check=_now(), last_error="; ".join(errors) or None,
                    last_seconds=round(time.time() - started, 2), checks=_status["checks"] + 1, source=source)
@@ -516,21 +517,40 @@ def check_once() -> dict[str, Any]:
 
 # ------------------------------------------------------------------ the background thread
 
+def _checked_lately(interval: float) -> bool:
+    """Another process with the same alerts file (the desktop Studio next to each Claude session's server) checked
+    this cluster less than ~an interval ago: this one skips its turn, so the cluster is asked once per interval,
+    not once per process."""
+    try:
+        source = history_store.source_id()
+    except Exception:  # noqa: BLE001
+        return False
+    with _lock:
+        _load()
+        at = (_state.get("checked_at") or {}).get(source)
+    lately = isinstance(at, (int, float)) and 0 <= time.time() - at < interval * 0.8
+    if lately:
+        _status["last_check"] = round(at, 1)  # the view's "last check" is the other process' (same alerts file)
+    return lately
+
+
 def _loop() -> None:
     time.sleep(float(os.environ.get("SINGLESTORE_MCP_ALERTS_DELAY", "15")))  # let the server start first
+    forced = False
     while not _stop.is_set():
-        try:
-            check_once()
-        except Exception as exc:  # noqa: BLE001 - the checker must never take the server down
-            _status["last_error"] = f"checker: {str(exc)[:300]}"
         with _lock:
             try:
                 _load()
                 interval = int(_state["settings"]["interval_s"])
             except Exception:  # noqa: BLE001
                 interval = 60
+        try:
+            if forced or not _checked_lately(interval):
+                check_once()
+        except Exception as exc:  # noqa: BLE001 - the checker must never take the server down
+            _status["last_error"] = f"checker: {str(exc)[:300]}"
         _wake.clear()
-        _wake.wait(interval)
+        forced = _wake.wait(interval)
         if _stop.is_set():
             break
     _status["running"] = False
