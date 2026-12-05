@@ -13,14 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support import server_env
+from support import remove_links, seed_home, server_env
 from uihelpers import app_frame, text, wait_js
 
 pytestmark = pytest.mark.ui
 
 
-def _start(test_home: Path, sql_dir: Path, extra: dict[str, str] | None = None):
-    env = server_env(test_home, sql_dir)
+def _start(home: Path, sql_dir: Path, extra: dict[str, str] | None = None):
+    env = server_env(home, sql_dir)
     env.update(extra or {})
     proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name("offline_studio.py"))], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -30,17 +30,27 @@ def _start(test_home: Path, sql_dir: Path, extra: dict[str, str] | None = None):
 
 
 @pytest.fixture
-def studio(test_home, sql_dir):
-    proc, url = _start(test_home, sql_dir)
+def home(tmp_path):
+    """A home of its own: these tests count saved statements and tests (the session's test_home is shared)."""
+    h = tmp_path / "s2home"
+    h.mkdir()
+    seed_home(h)
+    yield h
+    remove_links(h)
+
+
+@pytest.fixture
+def studio(home, sql_dir):
+    proc, url = _start(home, sql_dir)
     yield url
     proc.kill()
     proc.wait(10)
 
 
 @pytest.fixture
-def slow_studio(test_home, sql_dir):
+def slow_studio(home, sql_dir):
     """The history's reads take 1.5 s."""
-    proc, url = _start(test_home, sql_dir, {"OFFLINE_HISTORY_DELAY_S": "1.5"})
+    proc, url = _start(home, sql_dir, {"OFFLINE_HISTORY_DELAY_S": "1.5"})
     yield url
     proc.kill()
     proc.wait(10)
