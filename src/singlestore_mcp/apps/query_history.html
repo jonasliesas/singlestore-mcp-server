@@ -1552,7 +1552,15 @@ function renderSaved() {
   fill(savedEl,
     s.error ? S2.errorBox(s.error) : null,
     pend && d.restore_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } },
-      `A full-text test changed the event trace and it isn't set back yet (${d.restore_error}). The Studio tries again when this tab opens; an admin can also run: ${pend.sql}`) : null,
+      `The event trace was set to trace every query and isn't set back yet (${d.restore_error}). The Studio sets it back at its next start or full-text test, only on that cluster; an admin can also run: ${pend.sql} `,
+      h("button", { class: "s2-btn", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const r = await S2.callTool("saved_sql_restore_trace", {});
+          S2.toast(r.pending_restore ? `Not set back: ${r.restore_error}` : "The event trace is set back", r.pending_restore ? "err" : "ok");
+        } catch (err) { S2.toast(`Couldn't set it back: ${err.message ?? err}`, "err"); }
+        loadSaved();
+      } }, "Set it back now")) : null,
     captureCard(),
     h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
     (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),

@@ -173,3 +173,31 @@ def test_one_test_at_a_time_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
         time.sleep(0.05)
     # No trace before: only dropped again afterwards.
     assert cluster.ddl[-1] == "DROP EVENT TRACE Query_completion"
+
+
+def test_a_sas_runs_capture_counts_its_statements_and_can_be_saved_as_a_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    from singlestore_mcp.apps import sas_workspace
+
+    cluster = FakeCluster()
+    _wire(monkeypatch, cluster)
+    w = saved_sql.Window()
+    w.begin(sample_in_background=True)
+    time.sleep(0.2)  # the CAS action runs; the process list is read meanwhile
+    got = sas_workspace._capture_result(w, None, "cas", False, "select make, count(*) from cars group by make")
+    assert cluster.ddl == []  # reads only
+    by_sql = {s["sql"]: s for s in got["statements"]}
+    assert by_sql["SELECT a FROM t WHERE id = @"]["runs"] == 3
+    assert by_sql["SELECT a FROM t WHERE id = @"]["example"] == "SELECT a FROM t WHERE id = 99"  # full text, seen running
+    assert got["statement_count"] == len(got["statements"]) == 3
+    t = saved_sql.store_window(got["id"])
+    assert t["name"].startswith("FedSQL in CAS: select make") and t["statement_count"] == 3
+    assert saved_sql.tests()[0]["id"] == t["id"]
+    with pytest.raises(ValueError, match="no longer kept"):
+        saved_sql.store_window("nope")
+
+
+def test_a_capture_that_couldnt_start_says_why() -> None:
+    from singlestore_mcp.apps import sas_workspace
+
+    got = sas_workspace._capture_result(None, "Access denied for MV_PLANCACHE", "procsql", False, "select 1")
+    assert got == {"error": "Couldn't read the plan cache before the run: Access denied for MV_PLANCACHE"}

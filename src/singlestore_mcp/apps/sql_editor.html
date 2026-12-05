@@ -232,7 +232,7 @@ const state = {
   picked: new Map(),             // "db\u0000table" -> Set of ticked column names (tree)
   editorFrac: 0.42,
   language: "singlestore",       // what this tab's SQL runs as ("Run as"; saved with the tab and in the history)
-  sasOpts: { library: null, caslib: null, outobs: null, noexec: false, feedback: false, pushdown: true, connection: null },
+  sasOpts: { library: null, caslib: null, outobs: null, noexec: false, feedback: false, pushdown: true, capture: true, connection: null },
   sasRun: null,                  // the SAS run going on now: {id, info (sas_run_status), stopping}
   treeSrc: "s2",                 // what the tree lists: "s2" (SingleStore) | "sas" (SAS libraries) | "cas" (caslibs)
   langAsk: null,                 // {lang, what, fn}: a tree click wants another language and the tab has text
@@ -1480,7 +1480,8 @@ function checkHint(sql, lang, database) {
 const sasArgs = (sql, lang) => ({
   language: lang, sql, library: lang === "cas" ? state.sasOpts.caslib : state.sasOpts.library,
   options: { outobs: state.sasOpts.outobs, noexec: state.sasOpts.noexec, feedback: state.sasOpts.feedback },
-  max_rows: MAX_ROWS, table_rows: SAS_TABLE_ROWS, pushdown: state.sasOpts.pushdown, connection: tabConn(), ...runSource(),
+  max_rows: MAX_ROWS, table_rows: SAS_TABLE_ROWS, pushdown: state.sasOpts.pushdown, capture: state.sasOpts.capture !== false,
+  connection: tabConn(), ...runSource(),
 });
 // A SAS run goes to the background on the server: the call answers with the result, or "running" after a while
 // (also "waiting for the run in tab X" while another tab's run holds the SAS session), and the editor asks again
@@ -2035,7 +2036,7 @@ function sasStatusParts(r, cur, tabs) {
 const sasTabs = (r) => [["result", r.has_result_set ? `Result (${fmt.number(r.total_rows ?? r.row_count)})` : r.listing ? "Output" : "Result"],
   ["log", ["Log", r.errors ? h("span", { class: "count", style: { background: "var(--s2-err)", marginLeft: "4px" } }, String(r.errors))
     : r.warnings ? h("span", { class: "count", style: { background: "var(--s2-warn)", marginLeft: "4px" } }, String(r.warnings)) : null]],
-  ...(r.started_at ? [["s2log", "SingleStore log"]] : []),
+  ...(r.started_at ? [["s2log", s2TabLabel(r)]] : []),
   ...(r.pushdown ? [["pushdown", ["Pushdown ", verdictBadge(r.pushdown.verdict)]]] : [])];
 function renderSasStatus(r) {
   if (state.result !== r || state.running || state.confirm || state.hint || state.langAsk) return;
@@ -2047,7 +2048,7 @@ function renderSasResult(r) {
   const tabs = [["result", r.has_result_set ? `Result (${fmt.number(r.row_count)})` : r.listing ? "Output" : "Result"],
     ["log", ["Log", r.errors ? h("span", { class: "count", style: { background: "var(--s2-err)", marginLeft: "4px" } }, String(r.errors))
       : r.warnings ? h("span", { class: "count", style: { background: "var(--s2-warn)", marginLeft: "4px" } }, String(r.warnings)) : null]],
-    ...(r.started_at ? [["s2log", "SingleStore log"]] : []),
+    ...(r.started_at ? [["s2log", s2TabLabel(r)]] : []),
     ...(r.pushdown ? [["pushdown", ["Pushdown ", verdictBadge(r.pushdown.verdict)]]] : [])];
   tabs[0] = sasTabs(r)[0];
   const cur = tabs.some(([id]) => id === state.sasView) ? state.sasView : "result";
@@ -2106,7 +2107,56 @@ function pushdownView(r) {
 }
 // The SingleStore side of a SAS run: what the cluster's aggregators ran during it (MV_PLANCACHE), read when the
 // tab is first opened and kept with the result.
+// The SingleStore tab's label: with a capture, how many statements SingleStore ran during the run.
+function s2TabLabel(r) {
+  const c = r.s2_capture;
+  return c && !c.error ? ["SingleStore ", h("span", { class: "count", style: { marginLeft: "2px" } }, String(c.statement_count ?? 0))] : "SingleStore log";
+}
+// Captured around the run (sas_query's capture: the plan cache before and after, the process list each second, the
+// trace's runs): every statement with its runs and time in this run, full text where it was seen.
+function s2CaptureView(r) {
+  const c = r.s2_capture;
+  const out = [];
+  const name = `${r.plain_sas ? "SAS code" : langOf(r.language).label}: ${(r.sql ?? "").replace(/\s+/g, " ").slice(0, 60)}`;
+  out.push(h("div", { class: "sq-placeholder", style: { padding: "8px 10px 6px", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+    h("span", {}, c.statement_count
+      ? `What SingleStore ran during this run (${fmt.number(c.statement_count)} statement${c.statement_count === 1 ? "" : "s"} in ${fmt.number(c.seconds, 1)} s):`
+      : "SingleStore ran no statements during this run (no SingleStore library or caslib in it, or the rows came from SAS or CAS memory)."),
+    h("span", { class: "s2-spacer" }),
+    c.statement_count ? h("button", { class: "s2-btn ghost", title: "Keep this capture as a test in Query History → Saved (with the trace's runs and what the process list saw)",
+      onclick: async (e) => {
+        const btn = e.currentTarget; btn.disabled = true;
+        try {
+          const res = await S2.callTool("sas_capture_save", { capture_id: c.id, name });
+          c.saved = true; btn.textContent = "★ Saved as test";
+          S2.toast(`Saved as test «${res.test?.name ?? name}» (Query History → Saved)`, "ok");
+        } catch (err) { btn.disabled = false; S2.toast(cleanError(err).message, "err"); }
+      } }, c.saved ? "★ Saved as test" : "Save as test") : null));
+  for (const s of c.statements ?? []) {
+    const text = s.example ?? s.sql;
+    out.push(h("div", { class: "sq-sent", "data-s2log": "" }, h("pre", {}, text),
+      h("div", { class: "bar" },
+        h("span", { title: s.not_in_plancache ? "From the trace's runs (not in the plan cache)" : "Runs of this statement during the run (plan cache after minus before)" },
+          `${fmt.number(s.runs)} run${s.runs === 1 ? "" : "s"} · ${fmt.number(s.avg_ms, 1)} ms on average · ${fmt.number(s.total_ms, 1)} ms in all`),
+        s.failed ? h("span", { style: { color: "var(--s2-err)" } }, `· ${fmt.number(s.failed)} failed`) : null,
+        s.database ? h("span", {}, `· ${s.database}`) : null,
+        s.example && s.example !== s.sql ? h("span", { title: `As the plan cache has it:\n${s.sql}` }, "· full text (values) from one run") : null,
+        h("span", { class: "s2-spacer" }),
+        h("button", { class: "s2-btn ghost", onclick: () => S2.copy(text) }, "Copy"),
+        h("button", { class: "s2-btn ghost", title: "Look for this statement in the cluster's plan cache and the query history",
+          onclick: (e) => findInHistory({ sql: s.sql, search: s.sql.replace(/\s+/g, " ").slice(0, 80) }, e.currentTarget) }, "Find in Query History"))));
+  }
+  if ((c.statement_count ?? 0) > (c.statements?.length ?? 0)) {
+    out.push(h("div", { class: "sq-placeholder" }, `… and ${fmt.number(c.statement_count - c.statements.length)} more: Save as test lists them all.`));
+  }
+  out.push(h("div", { class: "sq-placeholder", style: { paddingTop: 0 } },
+    "Captured around the run: SingleStore's plan cache (MV_PLANCACHE) on the aggregators right before and after it, so every statement counts with its runs and time in this run, also the fastest; ",
+    "full text with values where the process list (read each second) or the event trace saw it, else literals show as ^ / @. ",
+    "Statements other sessions ran in the same seconds are listed too", c.own_hidden ? ` (the Studio's own ${c.own_hidden} are left out)` : "", "."));
+  return out;
+}
 function s2LogView(r) {
+  if (r.s2_capture && !r.s2_capture.error) return s2CaptureView(r);
   const log = r.s2log;
   if (!log) {
     r.s2log = { loading: true };
@@ -2117,7 +2167,7 @@ function s2LogView(r) {
   }
   if (log.loading) return [h("div", { class: "sq-placeholder" }, "Reading SingleStore's plan cache…")];
   if (log.error) return [S2.errorBox(new Error(`Couldn't read SingleStore's plan cache: ${log.error}`))];
-  const out = [];
+  const out = r.s2_capture?.error ? [h("div", { class: "sq-placeholder" }, `No capture around this run (${r.s2_capture.error}); read from the plan cache afterwards instead:`)] : [];
   if (!log.statements.length) {
     out.push(h("div", { class: "sq-placeholder" }, "SingleStore ran no statements for this run (no SingleStore library in it, or the rows came from SAS or CAS memory)."));
   } else {
@@ -2177,6 +2227,8 @@ function renderSasPanel() {
       h("input", { type: "checkbox", checked: o.feedback, onchange: (e) => set("feedback", e.target.checked) }), " FEEDBACK") : null,
     h("label", { title: "Trace what reaches SingleStore (sastrace / sql_ip_trace, the FedSQL plan) and show whether the query was pushed down" },
       h("input", { type: "checkbox", checked: o.pushdown, onchange: (e) => set("pushdown", e.target.checked) }), " Show pushdown"),
+    h("label", { title: "Capture what SingleStore runs during each SAS run (also CAS actions): the plan cache before and after, the process list each second and the trace's runs – every statement with its runs and time in the run (SingleStore tab). Reads only; nothing changes on the cluster" },
+      h("input", { type: "checkbox", checked: o.capture !== false, onchange: (e) => set("capture", e.target.checked) }), " Capture SingleStore SQL"),
     h("span", { class: "s2-spacer" }),
     viyaPick({ always: true }),
     st?.startup?.errors ? h("span", { class: "warn", title: st.startup.first_error ?? "" }, `startup code: ${st.startup.errors} error(s)`) : null,
@@ -2601,7 +2653,7 @@ async function restoreDraft(d) {
   view.dispatch({ selection: { anchor: clamp(d.cursor?.anchor), head: clamp(d.cursor?.head) }, scrollIntoView: true });
   state.continueOnError = Boolean(d.continue_on_error);
   state.language = LANGS.some((l) => l.id === d.language) ? d.language : "singlestore";
-  state.sasOpts = { library: null, caslib: null, outobs: null, noexec: false, feedback: false, pushdown: true, connection: null, ...(d.sas ?? {}) };
+  state.sasOpts = { library: null, caslib: null, outobs: null, noexec: false, feedback: false, pushdown: true, capture: true, connection: null, ...(d.sas ?? {}) };
   state.treeSrc = srcForLang(state.language);
   if (isSas()) { view.dispatch({ effects: sqlCompartment.reconfigure(sqlExtension()) }); loadSasLibraries(); }
   if (state.sasOpts.connection) loadViya();

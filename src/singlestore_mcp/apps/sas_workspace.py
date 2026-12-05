@@ -19,7 +19,7 @@ from typing import Any
 
 from mcp.types import CallToolResult, ToolAnnotations
 
-from .. import cas_loads, result_stream, sas_rest, sas_runs, sas_sql, sas_viya
+from .. import cas_loads, result_stream, sas_rest, sas_runs, sas_sql, sas_viya, saved_sql
 from .. import sas_prewarm as prewarm_mod
 from .. import sql_editor_state as editor_state
 from ..sas_sql import SasError
@@ -621,13 +621,36 @@ def _affected(log_text: str) -> int | None:
     return total
 
 
+CAPTURE_LIST_MAX = 300  # statements / runs in a run's answer (the whole capture is kept for "Save as test")
+
+
+def _capture_result(window: saved_sql.Window | None, error: str | None, language: str, plain: bool,
+                    sql: str) -> dict[str, Any]:
+    """The SingleStore side of a SAS run, captured around it (saved_sql.Window): every statement the cluster ran
+    meanwhile with its runs and time in the run, full text where the process list or the trace saw it."""
+    if window is None:
+        return {"error": f"Couldn't read the plan cache before the run: {error}"}
+    try:
+        got = window.end()
+    except Exception as exc:  # noqa: BLE001 - the run's own result still counts
+        return {"error": f"Couldn't read the plan cache after the run: {str(exc)[:300]}"}
+    label = "SAS code" if plain else {"cas": "FedSQL in CAS", "fedsql": "FedSQL", "procsql": "PROC SQL"}.get(language, language)
+    first = " ".join(sql.split())[:60]
+    wid = saved_sql.keep_window(got, f"{label}: {first}", label)
+    stmts = [s for s in got["statements"] if not s.get("own")]
+    return {"id": wid, "seconds": got["seconds"], "statements": stmts[:CAPTURE_LIST_MAX],
+            "statement_count": len(stmts), "runs": [r for r in got["runs"] if not r.get("own")][:CAPTURE_LIST_MAX],
+            "own_hidden": len(got["statements"]) - len(stmts), "runs_limited": got["runs_limited"]}
+
+
 def run_sas(language: str, sql: str, library: str | None, options: dict[str, Any] | None, max_rows: int,
             pushdown: bool, *, connection: str | None = None, run: sas_runs.Run | None = None,
-            tab_id: str | None = None, table_rows: int | None = None) -> dict[str, Any]:
+            tab_id: str | None = None, table_rows: int | None = None, capture: bool = False) -> dict[str, Any]:
     """Run one statement (or plain SAS code) and gather rows, log and the pushdown verdict.
 
     ``max_rows``: rows in the answer (the first page); ``table_rows``: rows the result table keeps for paging
-    (PROC SQL OUTOBS; default ``max_rows``). ``tab_id``: the tab's own result table. ``run``: Stop / paging."""
+    (PROC SQL OUTOBS; default ``max_rows``). ``tab_id``: the tab's own result table. ``run``: Stop / paging.
+    ``capture``: also capture what SingleStore ran during the run (``s2_capture``; read-only on the cluster)."""
     if language not in sas_sql.LANGUAGES:
         raise ValueError(f"language must be one of {', '.join(sas_sql.LANGUAGES)}")
     max_rows = _limit(max_rows)
@@ -636,11 +659,25 @@ def run_sas(language: str, sql: str, library: str | None, options: dict[str, Any
                            table=sas_sql.result_table(tab_id))
     plain = wrapped["kind"] == "sas"
     compute, cas = _sessions(connection)
+    window, window_error = None, None
+    if capture:
+        try:
+            window = saved_sql.Window()
+            window.begin(sample_in_background=True)
+        except Exception as exc:  # noqa: BLE001 - the run goes ahead; the tab says why there's no capture
+            window, window_error = None, str(exc)[:300]
     started, started_at = time.perf_counter(), time.time()
-    if language == "cas" and not plain:
-        data = _run_cas(cas, wrapped, library, max_rows, pushdown, run)
-    else:
-        data = _run_compute(compute, wrapped, language if not plain else "procsql", max_rows, pushdown, run)
+    try:
+        if language == "cas" and not plain:
+            data = _run_cas(cas, wrapped, library, max_rows, pushdown, run)
+        else:
+            data = _run_compute(compute, wrapped, language if not plain else "procsql", max_rows, pushdown, run)
+    except BaseException:
+        if window is not None:
+            window._stop.set()
+        raise
+    if window is not None or window_error:
+        data["s2_capture"] = _capture_result(window, window_error, language, plain, sql)
     data.update(language=language, plain_sas=plain, sql=sql, library=library, code=wrapped["code"], max_rows=max_rows,
                 table_rows=cap, connection=_conn_name(connection),
                 elapsed_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -837,7 +874,7 @@ def _summary(data: dict[str, Any]) -> str:
 def sas_query(language: str, sql: str, library: str | None = None, options: dict[str, Any] | None = None,
               max_rows: int = 1000, pushdown: bool = True, tab_id: str | None = None, tab: str | None = None,
               file: str | None = None, history: bool = True, connection: str | None = None, run_id: str | None = None,
-              wait_ms: int | None = None, table_rows: int | None = None) -> CallToolResult:
+              wait_ms: int | None = None, table_rows: int | None = None, capture: bool = False) -> CallToolResult:
     """Run one statement from the SQL Editor as PROC SQL / FedSQL (SAS libraries) or FedSQL in CAS (caslibs).
 
     ``language``: procsql, fedsql or cas. The SQL is wrapped (proc sql; … quit; etc.); text starting with
@@ -851,7 +888,8 @@ def sas_query(language: str, sql: str, library: str | None = None, options: dict
     with ``running`` and its status (``waiting_for``: the run in another tab it waits for), and the app asks
     again with sas_run_status. ``connection``: the SAS Viya connection (default: the active one).
     ``max_rows``: rows in the answer; ``table_rows``: rows PROC SQL keeps in the result table for paging
-    (sas_rows; default ``max_rows``).
+    (sas_rows; default ``max_rows``). ``capture``: also capture what SingleStore ran during the run (``s2_capture``:
+    the plan cache before and after, the process list each second, the trace's runs; nothing changes on the cluster).
     """
     check = sas_sql.needs_confirmation(language, sql, library)
     if check:
@@ -859,23 +897,25 @@ def sas_query(language: str, sql: str, library: str | None = None, options: dict
                 "plain_sas": sas_sql.is_plain_sas(sql)}
         return tool_result(check["reason"] + " and needs confirmation.", data)
     return _run_tool(language, sql, library, options, max_rows, pushdown, {"tab_id": tab_id, "tab": tab, "file": file}, "read",
-                     record=history, connection=connection, run_id=run_id, wait_ms=wait_ms, table_rows=table_rows)
+                     record=history, connection=connection, run_id=run_id, wait_ms=wait_ms, table_rows=table_rows,
+                     capture=capture)
 
 
 @apps.tool(resource_uri=EDITOR_URI, visibility=APP_ONLY, annotations=WRITES)
 def sas_execute(language: str, sql: str, library: str | None = None, options: dict[str, Any] | None = None,
                 max_rows: int = 1000, pushdown: bool = True, tab_id: str | None = None, tab: str | None = None,
                 file: str | None = None, connection: str | None = None, run_id: str | None = None,
-                wait_ms: int | None = None, table_rows: int | None = None) -> CallToolResult:
+                wait_ms: int | None = None, table_rows: int | None = None, capture: bool = False) -> CallToolResult:
     """Run one SAS statement the user confirmed in the SQL Editor (writes outside WORK / CASUSER included).
     Same background run, Stop and paging as sas_query."""
     return _run_tool(language, sql, library, options, max_rows, pushdown, {"tab_id": tab_id, "tab": tab, "file": file}, "write",
-                     connection=connection, run_id=run_id, wait_ms=wait_ms, table_rows=table_rows)
+                     connection=connection, run_id=run_id, wait_ms=wait_ms, table_rows=table_rows, capture=capture)
 
 
 def _run_tool(language: str, sql: str, library: str | None, options: dict[str, Any] | None, max_rows: int,
               pushdown: bool, source: dict[str, Any], kind: str, record: bool = True, connection: str | None = None,
-              run_id: str | None = None, wait_ms: int | None = None, table_rows: int | None = None) -> CallToolResult:
+              run_id: str | None = None, wait_ms: int | None = None, table_rows: int | None = None,
+              capture: bool = False) -> CallToolResult:
     if language not in sas_sql.LANGUAGES:
         raise ValueError(f"language must be one of {', '.join(sas_sql.LANGUAGES)}")
     _sessions(connection)  # an unknown connection fails here, not in the background
@@ -883,7 +923,7 @@ def _run_tool(language: str, sql: str, library: str | None, options: dict[str, A
 
     def work(run: sas_runs.Run) -> dict[str, Any]:
         data = run_sas(language, sql, library, options, max_rows, pushdown, connection=connection, run=run,
-                       tab_id=source.get("tab_id"), table_rows=table_rows)
+                       tab_id=source.get("tab_id"), table_rows=table_rows, capture=capture)
         data["kind"] = kind
         return data
 
@@ -1001,6 +1041,13 @@ def sas_singlestore_log(started_at: float, ended_at: float) -> CallToolResult:
                            "failed": sum(p["failed"] for p in group), "tables": last["tables"]})
     statements.sort(key=lambda x: x["last_executed"] or "")
     return tool_result(f"{len(statements)} statement(s) on SingleStore during the run", {"statements": statements})
+
+
+@apps.tool(resource_uri=EDITOR_URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=False))
+def sas_capture_save(capture_id: str, name: str = "") -> CallToolResult:
+    """Store a SAS run's SingleStore capture (``s2_capture.id``) as a test in Query History → Saved."""
+    t = saved_sql.store_window(capture_id, name)
+    return tool_result(f"Saved as test {t['name']!r}", {"test": t})
 
 
 @apps.tool(resource_uri=EDITOR_URI, visibility=APP_ONLY, annotations=READ_ONLY)

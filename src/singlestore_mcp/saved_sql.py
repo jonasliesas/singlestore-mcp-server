@@ -193,26 +193,41 @@ def _plans() -> dict[tuple[int, int], dict[str, Any]]:
     return {(int(r["NODE_ID"]), int(r["PLAN_ID"])): r for r in _q(_PLAN_SQL)}
 
 
-class _Capture:
-    def __init__(self, name: str, seconds: int, full_text: bool) -> None:
-        self.id = uuid.uuid4().hex[:12]
-        self.name = name
-        self.seconds = seconds
-        self.full_text = full_text
-        self.started = time.time()
-        self.stop = threading.Event()
-        self.state = "starting"  # starting -> capturing -> finishing -> done | failed
-        self.error: str | None = None
+class Window:
+    """What ran on the cluster between ``begin`` and ``end``: the plan cache before and after, the process list
+    sampled in between (its own thread, or the caller's ``sample`` calls), the trace's runs from ``begin`` on.
+    A test capture uses one; so does a SAS run in the SQL Editor (``sas_query`` with ``capture``)."""
+
+    def __init__(self) -> None:
         self.seen: dict[str, dict[str, Any]] = {}
-        self.thread = threading.Thread(target=self._run, name="s2-capture", daemon=True)
+        self.t0: Any = None
+        self.before: dict[tuple[int, int], dict[str, Any]] = {}
+        self.started = time.time()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
 
-    def status(self) -> dict[str, Any]:
-        left = max(0, round(self.seconds - (time.time() - self.started)))
-        return {"id": self.id, "name": self.name, "state": self.state, "seconds": self.seconds, "left_s": left,
-                "full_text": self.full_text, "seen": len(self.seen), "error": self.error}
+    def begin(self, sample_in_background: bool = False) -> None:
+        # The clock and the plan cache at the same moment (two round trips at once over a ~120 ms link).
+        from .db import db
 
-    def _sample(self) -> None:
-        for r in _q(_PROC_SQL):
+        now, self.before = db.parallel(lambda: _q("SELECT NOW(6) AS now")[0]["now"], _plans)
+        self.t0 = now
+        self.started = time.time()
+        if sample_in_background:
+            self._thread = threading.Thread(target=self._sampler, name="s2-capture-sample", daemon=True)
+            self._thread.start()
+
+    def _sampler(self) -> None:
+        while not self._stop.wait(SAMPLE_EVERY_S):
+            self.sample()
+
+    def sample(self) -> None:
+        try:
+            rows = _q(_PROC_SQL)
+        except Exception as exc:  # noqa: BLE001 - one missed sample doesn't end the capture
+            log.info("capture: a process list sample failed: %s", exc)
+            return
+        for r in rows:
             sql = r["INFO"] or ""
             if MARKER in sql:
                 continue
@@ -223,6 +238,127 @@ class _Capture:
             else:
                 s["times"] += 1
 
+    def end(self) -> dict[str, Any]:
+        """Stop sampling; read the plan cache and the trace's runs; return statements, runs and what was seen."""
+        from .db import db
+
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(SAMPLE_EVERY_S + 30)
+        ended = time.time()
+        after, events = db.parallel(_plans, lambda: _q(_EVENTS_SQL, (self.t0, MAX_RUNS)))
+        return {**summarize(self.before, after, events, list(self.seen.values())),
+                "seconds": round(ended - self.started, 1), "runs_limited": len(events) >= MAX_RUNS}
+
+
+def summarize(before: dict, after: dict, events: list[dict[str, Any]], seen_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """Statements (plan cache runs after minus before, per aggregator, summed by statement; a plan compiled meanwhile
+    counts all its runs; the trace's and the process list's full text added), the trace's runs and what was seen."""
+    stmts: dict[str, dict[str, Any]] = {}
+    for k, r in after.items():
+        b = before.get(k)
+        runs = int(r["RUNS"] or 0) - (int(b["RUNS"] or 0) if b else 0)
+        if runs <= 0:
+            continue
+        ms = float(r["EXECUTION_TIME"] or 0) - (float(b["EXECUTION_TIME"] or 0) if b else 0)
+        failed = int(r["ROLLBACKS"] or 0) - (int(b["ROLLBACKS"] or 0) if b else 0)
+        sql, database = r["QUERY_TEXT"] or "", r["DATABASE_NAME"] or None
+        if MARKER in sql or sql.startswith("SELECT SQL_NO_LOGGING"):
+            continue
+        stmt = key_of(sql, database, parameterized=True)
+        s = stmts.setdefault(stmt, {"stmt": stmt, "sql": sql[:MAX_SQL], "database": database, "runs": 0, "failed": 0,
+                                    "total_ms": 0.0, "own": history_store.is_studio_query(sql, database)})
+        s["runs"] += runs
+        s["failed"] += max(0, failed)
+        s["total_ms"] += max(0.0, ms)
+    runs_out = []
+    for e in events:
+        sql = e["sql"] or ""
+        if MARKER in sql:
+            continue
+        database = e["db"] or None
+        stmt = key_of(sql, database, parameterized=False)
+        runs_out.append({"at": str(e["TIME"]), "ms": int(e["ms"] or 0), "user": e["user"], "database": database,
+                         "ok": e["ok"] is None or bool(e["ok"]), "error_code": e["error_code"], "sql": sql[:MAX_SQL],
+                         "stmt": stmt, "own": history_store.is_studio_query(sql, database)})
+    seen = []
+    for s in seen_list:
+        s = dict(s)
+        s["stmt"] = key_of(s["sql"], s["database"], parameterized=False)
+        s["own"] = history_store.is_studio_query(s["sql"], s["database"])
+        seen.append(s)
+    # Full text of each statement, where the trace or the process list has one.
+    for src in (*runs_out, *seen):
+        s = stmts.get(src["stmt"])
+        if s is None:  # not in the plan cache (not planned, or evicted meanwhile): listed from its runs
+            s = stmts[src["stmt"]] = {"stmt": src["stmt"], "sql": src["sql"], "database": src["database"], "runs": 0,
+                                      "failed": 0, "total_ms": 0.0, "own": src["own"], "not_in_plancache": True}
+        s.setdefault("example", src["sql"])
+    for s in stmts.values():
+        if s.get("not_in_plancache"):
+            mine = [r for r in runs_out if r["stmt"] == s["stmt"]]
+            s["runs"] = len(mine) or 1
+            s["failed"] = sum(not r["ok"] for r in mine)
+            s["total_ms"] = float(sum(r["ms"] for r in mine))
+        s["avg_ms"] = round(s["total_ms"] / s["runs"], 2) if s["runs"] else None
+        s["total_ms"] = round(s["total_ms"], 1)
+    return {"statements": sorted(stmts.values(), key=lambda s: -s["total_ms"]), "runs": runs_out, "seen": seen}
+
+
+# Captures of SAS runs (the SQL Editor's SingleStore tab), kept a while so "Save as test" can store one.
+_windows: dict[str, dict[str, Any]] = {}
+_MAX_WINDOWS = 20
+
+
+def keep_window(result: dict[str, Any], name: str, source: str) -> str:
+    """Keep a SAS run's capture for "Save as test"; returns its id."""
+    wid = uuid.uuid4().hex[:12]
+    with _lock:
+        _windows[wid] = {**result, "name": name[:80], "source": source,
+                         "started": datetime.datetime.fromtimestamp(time.time() - float(result.get("seconds") or 0))
+                         .astimezone().isoformat(timespec="seconds")}
+        while len(_windows) > _MAX_WINDOWS:
+            _windows.pop(next(iter(_windows)))
+    return wid
+
+
+def store_window(wid: str, name: str = "") -> dict[str, Any]:
+    """Store a kept capture as a test (Query History → Saved). Returns its summary."""
+    with _lock:
+        w = _windows.get(wid)
+    if w is None:
+        raise ValueError("That capture is no longer kept (the Studio restarted, or 20 newer runs since): run it again")
+    t = {"id": uuid.uuid4().hex[:12], "name": (name or w["name"]).strip()[:80] or "SAS run", "started": w["started"],
+         "seconds": round(float(w.get("seconds") or 0)), "full_text": False, "statements": w["statements"],
+         "runs": w["runs"], "seen": w["seen"], "runs_limited": w.get("runs_limited", False), "trace_restore_error": None,
+         "notes": [f"Captured around a SAS run in the SQL Editor ({w['source']}): every statement the cluster ran "
+                   "meanwhile, also other sessions'."]}
+    _store_test(t)
+    return _summary(t)
+
+
+class _Capture:
+    def __init__(self, name: str, seconds: int, full_text: bool) -> None:
+        self.id = uuid.uuid4().hex[:12]
+        self.name = name
+        self.seconds = seconds
+        self.full_text = full_text
+        self.started = time.time()
+        self.stop = threading.Event()
+        self.state = "starting"  # starting -> capturing -> finishing -> done | failed
+        self.error: str | None = None
+        self.window = Window()
+        self.thread = threading.Thread(target=self._run, name="s2-capture", daemon=True)
+
+    @property
+    def seen(self) -> dict[str, dict[str, Any]]:
+        return self.window.seen
+
+    def status(self) -> dict[str, Any]:
+        left = max(0, round(self.seconds - (time.time() - self.started)))
+        return {"id": self.id, "name": self.name, "state": self.state, "seconds": self.seconds, "left_s": left,
+                "full_text": self.full_text, "seen": len(self.seen), "error": self.error}
+
     def _run(self) -> None:
         change: trace_guard.Change | None = None
         try:
@@ -230,23 +366,17 @@ class _Capture:
                 change = trace_guard.begin("test capture", self.seconds + 30)
                 if not change.changed and change.note.startswith("Not tracing"):
                     raise RuntimeError(change.note)
-            t0 = _q("SELECT NOW(6) AS now")[0]["now"]
-            before = _plans()
+            self.window.begin()
             self.state = "capturing"
             self.started = time.time()
             log.info("capture %s: started (%d s, full text %s)", self.id, self.seconds, self.full_text)
             while not self.stop.wait(SAMPLE_EVERY_S) and time.time() - self.started < self.seconds:
-                try:
-                    self._sample()
-                except Exception as exc:  # noqa: BLE001 - one missed sample doesn't end the test
-                    log.info("capture %s: a process list sample failed: %s", self.id, exc)
+                self.window.sample()
             self.state = "finishing"
-            ended = time.time()
-            after = _plans()
-            events = _q(_EVENTS_SQL, (t0, MAX_RUNS))
+            got = self.window.end()  # the trace's runs are read before it's set back
             restored = trace_guard.end(change)
             change, done = None, change
-            _store_test(self._result(before, after, events, ended, done, restored))
+            _store_test(self._result(got, done, restored))
             self.state = "done"
         except Exception as exc:  # noqa: BLE001 - shown in the app
             self.error = str(exc)[:500]
@@ -256,57 +386,7 @@ class _Capture:
             if restored:
                 self.error += f" (the event trace wasn't set back: {restored})"
 
-    def _result(self, before: dict, after: dict, events: list[dict[str, Any]], ended: float,
-                change: trace_guard.Change | None, restored: str | None) -> dict[str, Any]:
-        # Every statement that ran in the period: plan cache runs after minus before, per aggregator, summed by
-        # statement. A plan compiled during the test counts all its runs.
-        stmts: dict[str, dict[str, Any]] = {}
-        for k, r in after.items():
-            b = before.get(k)
-            runs = int(r["RUNS"] or 0) - (int(b["RUNS"] or 0) if b else 0)
-            if runs <= 0:
-                continue
-            ms = float(r["EXECUTION_TIME"] or 0) - (float(b["EXECUTION_TIME"] or 0) if b else 0)
-            failed = int(r["ROLLBACKS"] or 0) - (int(b["ROLLBACKS"] or 0) if b else 0)
-            sql, database = r["QUERY_TEXT"] or "", r["DATABASE_NAME"] or None
-            if MARKER in sql or sql.startswith("SELECT SQL_NO_LOGGING"):
-                continue
-            stmt = key_of(sql, database, parameterized=True)
-            s = stmts.setdefault(stmt, {"stmt": stmt, "sql": sql[:MAX_SQL], "database": database, "runs": 0, "failed": 0,
-                                        "total_ms": 0.0, "own": history_store.is_studio_query(sql, database)})
-            s["runs"] += runs
-            s["failed"] += max(0, failed)
-            s["total_ms"] += max(0.0, ms)
-        runs_out = []
-        for e in events:
-            sql = e["sql"] or ""
-            if MARKER in sql:
-                continue
-            database = e["db"] or None
-            stmt = key_of(sql, database, parameterized=False)
-            runs_out.append({"at": str(e["TIME"]), "ms": int(e["ms"] or 0), "user": e["user"], "database": database,
-                             "ok": e["ok"] is None or bool(e["ok"]), "error_code": e["error_code"], "sql": sql[:MAX_SQL],
-                             "stmt": stmt, "own": history_store.is_studio_query(sql, database)})
-        seen = []
-        for s in self.seen.values():
-            s["stmt"] = key_of(s["sql"], s["database"], parameterized=False)
-            s["own"] = history_store.is_studio_query(s["sql"], s["database"])
-            seen.append(s)
-        # Full text of each statement, where the trace or the process list has one.
-        for src in (*runs_out, *seen):
-            s = stmts.get(src["stmt"])
-            if s is None:  # not in the plan cache (not planned, or evicted meanwhile): listed from its runs
-                s = stmts[src["stmt"]] = {"stmt": src["stmt"], "sql": src["sql"], "database": src["database"], "runs": 0,
-                                          "failed": 0, "total_ms": 0.0, "own": src["own"], "not_in_plancache": True}
-            s.setdefault("example", src["sql"])
-        for s in stmts.values():
-            if s.get("not_in_plancache"):
-                mine = [r for r in runs_out if r["stmt"] == s["stmt"]]
-                s["runs"] = len(mine) or 1
-                s["failed"] = sum(not r["ok"] for r in mine)
-                s["total_ms"] = float(sum(r["ms"] for r in mine))
-            s["avg_ms"] = round(s["total_ms"] / s["runs"], 2) if s["runs"] else None
-            s["total_ms"] = round(s["total_ms"], 1)
+    def _result(self, got: dict[str, Any], change: trace_guard.Change | None, restored: str | None) -> dict[str, Any]:
         notes = []
         if change is not None and change.changed:
             notes.append("Full text: the event trace traced every run during the test"
@@ -315,12 +395,10 @@ class _Capture:
             notes.append(f"Full text: {change.note}")
         return {
             "id": self.id, "name": self.name, "started": datetime.datetime.fromtimestamp(self.started).astimezone().isoformat(timespec="seconds"),
-            "seconds": round(ended - self.started), "full_text": self.full_text,
-            "statements": sorted(stmts.values(), key=lambda s: -s["total_ms"]),
-            "runs": runs_out, "seen": seen, "notes": notes, "trace_restore_error": restored,
-            "runs_limited": len(events) >= MAX_RUNS,
+            "seconds": round(got["seconds"]), "full_text": self.full_text,
+            "statements": got["statements"], "runs": got["runs"], "seen": got["seen"], "notes": notes,
+            "trace_restore_error": restored, "runs_limited": got["runs_limited"],
         }
-
 
 _current: _Capture | None = None
 
