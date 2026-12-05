@@ -43,6 +43,7 @@ DEFAULT_PORT = 8790
 IDLE_SHUTDOWN_SECONDS = 300
 SILENT_PAGE_SECONDS = 12 * 3600  # an open window not heard for this long: the browser is gone without saying so
 SLEEP_GAP_SECONDS = 10  # the 1 s loop came back this much later: the computer slept
+LOG_MAX_BYTES = 1_000_000  # desktop-studio.log rolls over at this size (3 files kept)
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -160,16 +161,25 @@ def _start_log() -> None:
     import sys
     from logging.handlers import RotatingFileHandler
 
-    handler = RotatingFileHandler(data_dir("logs") / "desktop-studio.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    folder = data_dir("logs")
+    handler = RotatingFileHandler(folder / "desktop-studio.log", maxBytes=LOG_MAX_BYTES, backupCount=2, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
     root = logging.getLogger("singlestore_mcp")
     root.addHandler(handler)
     root.setLevel(logging.INFO)
-    stream = handler.stream
-    if sys.stderr is None:  # pythonw: uncaught errors in threads and the server would vanish
-        sys.stderr = stream
+    # stderr and crash dumps get a file of their own that never rotates: a rollover closes the log's stream, and a
+    # stderr pointing at it would then fail every write ("I/O operation on closed file"), a crash dump could land in
+    # whatever file reused its descriptor. Started afresh when it's grown over the log's size.
+    err_path = folder / "desktop-studio.stderr.log"
     try:
-        faulthandler.enable(stream)
+        fresh = err_path.stat().st_size > LOG_MAX_BYTES
+    except OSError:
+        fresh = False
+    err = open(err_path, "w" if fresh else "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - open for the process' life
+    if sys.stderr is None:  # pythonw: uncaught errors in threads and the server would vanish
+        sys.stderr = err
+    try:
+        faulthandler.enable(err)
     except (OSError, ValueError, AttributeError):
         pass
 
