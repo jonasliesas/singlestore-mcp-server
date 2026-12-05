@@ -230,7 +230,22 @@ def _drain_later(pool: "Database", pc: Any, sscur: Any) -> None:
 # Statements that change session state behind our back (USE, SET ...).
 _SESSION_CHANGE = re.compile(r"^\s*(USE|SET)\b", re.IGNORECASE)
 _UNKNOWN = object()
-_READ_ONLY = re.compile(r"^\s*(SELECT|SHOW|DESC|DESCRIBE|EXPLAIN|PROFILE|WITH)\b", re.IGNORECASE)
+_READ_ONLY = re.compile(r"^\s*(SELECT|SHOW|DESC|DESCRIBE|EXPLAIN|WITH)\b", re.IGNORECASE)
+_LEADING_COMMENTS = re.compile(r"^(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*", re.S)
+# Reads that still do something when sent twice: SELECT … INTO an export / variable, locking reads, SAS EP jobs and
+# format functions (each call starts SAS work), PROFILE (runs the statement it profiles).
+_RESEND_UNSAFE = re.compile(r"\bINTO\s+(OUTFILE|DUMPFILE|KAFKA|S3|GCS|AZURE|FS|HDFS|LINK|@|`?\w+`?\s*(,|$))|"
+                            r"\bFOR\s+UPDATE\b|sasepFunction`?\s*\(|\bEP\s*\.\s*`?h[0-9A-Fa-f]{32}_EP", re.I)
+
+
+def safe_to_resend(sql: str) -> bool:
+    """True for a statement that only reads, so it may be sent a second time after a broken connection (or read
+    again with JSON as text). PROFILE, SELECT … INTO, locking reads and SAS EP calls are not."""
+    body = _LEADING_COMMENTS.sub("", sql, count=1)
+    if not _READ_ONLY.match(body):
+        return False
+    bare = re.sub(r"'(?:[^'\\]|\\.|'')*'", "''", body)
+    return not _RESEND_UNSAFE.search(bare)
 
 
 class _PooledConnection:
@@ -511,7 +526,7 @@ class Database:
                 # statement read the result again with JSON left as text.
                 self._discard(pc)
                 self._release(None)
-                if not _READ_ONLY.match(sql):
+                if not safe_to_resend(sql):
                     raise
                 return self._execute_json_as_text(sql, params, database, fetch, limit)
             except (s2.Error, OSError) as exc:
@@ -524,7 +539,7 @@ class Database:
                     # Retry once on a fresh connection (stale after an idle timeout, failover, a network break) –
                     # a statement that may have changed something only if it can't have reached the cluster (the
                     # connection was found gone when sending: 2006).
-                    resend = not sent or _READ_ONLY.match(sql) or getattr(exc, "errno", None) == 2006
+                    resend = not sent or safe_to_resend(sql) or getattr(exc, "errno", None) == 2006
                     if attempt == 0 and resend:
                         continue
                     netguard.failure("singlestore", exc)
@@ -533,6 +548,12 @@ class Database:
                                                    "it may or may not have run: check before running it again.") from exc
                     raise _lost(exc) from exc
                 self._release(pc)
+                raise
+            except BaseException:
+                # Anything else (a bad database name for USE, a value the driver can't convert, bad parameters,
+                # KeyboardInterrupt): the connection's state is unknown – drop it, but never keep its pool place.
+                self._discard(pc)
+                self._release(None)
                 raise
             self._release(pc)
             netguard.success("singlestore")
