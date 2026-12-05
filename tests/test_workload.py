@@ -396,7 +396,9 @@ class TestEditorHandoffTools:
         hid = mcp.ok("workload_handoff_put", {"statements": stmts, "database": DB, "new_name": "zz test new"})["id"]
         d = mcp.ok("workload_handoff_take", {"handoff_id": hid})
         assert d["statements"] == stmts and d["database"] == DB and d["new_name"] == "zz test new" and d["workload"] is None
-        assert "expired" in mcp.err("workload_handoff_take", {"handoff_id": hid})
+        # A repeat (the browser host re-sends after a reconnect) gets the same; after two minutes it's gone.
+        assert mcp.ok("workload_handoff_take", {"handoff_id": hid}) == d
+        assert "expired" in mcp.err("workload_handoff_take", {"handoff_id": "nope"})
         mcp.err("workload_handoff_put", {"statements": []})
 
     def test_workload_link_with_handoff_opens(self, mcp: McpSession) -> None:

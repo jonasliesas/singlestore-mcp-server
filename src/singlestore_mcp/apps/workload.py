@@ -185,7 +185,7 @@ _handoffs: dict[str, dict[str, Any]] = {}
 _handoff_lock = threading.Lock()
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
 def workload_handoff_put(statements: list[dict[str, Any]], database: str | None = None, workload: str | None = None,
                          new_name: str | None = None) -> CallToolResult:
     """Keep statements for a Workload page about to open in the browser (target workload or a new one's name);
@@ -204,15 +204,25 @@ def workload_handoff_put(statements: list[dict[str, Any]], database: str | None 
     return tool_result(f"Kept {len(statements)} statement(s) as {hid}.", {"id": hid})
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+_HANDOFF_RETAKE_S = 120
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
 def workload_handoff_take(handoff_id: str) -> CallToolResult:
-    """The statements kept by workload_handoff_put (once: they are then removed)."""
+    """The statements kept by workload_handoff_put. Taken once, but a repeat within two minutes (the browser host
+    re-sends a call after a reconnect) gets the same statements; then they are removed."""
     with _handoff_lock:
-        h = _handoffs.pop(handoff_id, None)
+        h = _handoffs.get(handoff_id)
+        now = time.time()
+        if h and h.get("taken") and now - h["taken"] > _HANDOFF_RETAKE_S:
+            _handoffs.pop(handoff_id, None)
+            h = None
+        if h:
+            h.setdefault("taken", now)
     if not h:
         raise LookupError("The statements sent from the SQL Editor have expired (the server restarted?); send them again.")
-    h.pop("t", None)
-    return tool_result(f"{len(h['statements'])} statement(s) from the SQL Editor.", h)
+    out = {k: v for k, v in h.items() if k not in ("t", "taken")}
+    return tool_result(f"{len(out['statements'])} statement(s) from the SQL Editor.", out)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)

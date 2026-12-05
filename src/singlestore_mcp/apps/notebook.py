@@ -101,7 +101,9 @@ def notebook_packages_install(packages: str) -> CallToolResult:
     return tool_result(st["state"], st)
 
 
-@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+# Starts a process, so not read-only; a repeat finds the same kernel (safe to re-send after a reconnect).
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                                                              idempotentHint=True))
 def notebook_kernel_start(notebook_id: str) -> CallToolResult:
     """Start the notebook's Python kernel ahead of the first cell (no code runs)."""
     st = notebook_kernel.start(notebook_id)
