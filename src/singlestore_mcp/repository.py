@@ -134,10 +134,10 @@ class Repository:
 
     # ------------------------------------------------------------ SingleStore
     def _cursor(self) -> Any:
-        import singlestoredb
+        from .db import open_connection
 
         if self._conn is None:
-            self._conn = singlestoredb.connect(**self.kwargs)
+            self._conn = open_connection(self.kwargs)  # bounded login, socket watched (netguard)
         return self._conn.cursor()
 
     def _drop_conn(self) -> None:

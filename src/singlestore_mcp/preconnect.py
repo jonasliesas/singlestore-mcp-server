@@ -76,9 +76,8 @@ class Preconnected:
     # -- in the standby
     def _run(self) -> None:
         try:
-            import singlestoredb as s2
-
             from . import connections
+            from .db import open_connection
 
             profile = connections.active()
             if profile is None or not supported(profile):
@@ -89,7 +88,8 @@ class Preconnected:
 
             def one() -> None:
                 try:
-                    opened.append(s2.connect(**kwargs, autocommit=True))
+                    # Bounded like the server's own connects; the server watches the socket once it takes it.
+                    opened.append(open_connection(kwargs, track=False, autocommit=True))
                 except BaseException as exc:  # noqa: BLE001 - no connections then: the server connects itself
                     errors.append(exc)
 

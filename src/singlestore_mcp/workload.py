@@ -457,11 +457,10 @@ class _Run:
         return conn, cid
 
     def _kill(self, cid: int) -> bool:
-        import singlestoredb as s2
-
         from . import connections
+        from .db import open_connection
 
-        killer = s2.connect(**connections.connect_kwargs(connections.active()), autocommit=True)
+        killer = open_connection(connections.connect_kwargs(connections.active()), autocommit=True)
         try:
             cur = killer.cursor()
             cur.execute("/* s2-workload */ SELECT ID FROM information_schema.PROCESSLIST WHERE ID = %s AND INFO LIKE %s",

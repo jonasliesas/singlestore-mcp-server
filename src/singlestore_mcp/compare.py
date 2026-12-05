@@ -20,10 +20,8 @@ import time
 import uuid
 from typing import Any
 
-import singlestoredb as s2
-
 from . import history_store, query_advisor
-from .db import db, quote_identifier
+from .db import db, open_connection, quote_identifier
 
 MARKER = "/* s2-compare */"
 _MAX_JOBS = 10
@@ -195,7 +193,7 @@ def _connect(database: str | None) -> Any:
     from . import connections
 
     profile = connections.active()
-    conn = s2.connect(**connections.connect_kwargs(profile), autocommit=True)
+    conn = open_connection(connections.connect_kwargs(profile), autocommit=True)
     if database:
         cur = conn.cursor()
         cur.execute(f"USE {quote_identifier(database)}")
@@ -207,7 +205,7 @@ def _kill(conn_id: int, job: str) -> bool:
     """Cancel the statement on ``conn_id`` if it is still this job's (checked on that aggregator's PROCESSLIST)."""
     from . import connections
 
-    killer = s2.connect(**connections.connect_kwargs(connections.active()), autocommit=True)
+    killer = open_connection(connections.connect_kwargs(connections.active()), autocommit=True)
     try:
         cur = killer.cursor()
         cur.execute(f"{MARKER} SELECT ID FROM information_schema.PROCESSLIST WHERE ID = %s AND INFO LIKE %s",

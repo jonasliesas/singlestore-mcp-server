@@ -693,8 +693,6 @@ def test(profile: dict[str, Any] | None = None, password: str | None = None, nam
     """Try a connection: a saved one by ``name``, or unsaved settings from the form."""
     import time
 
-    import singlestoredb as s2
-
     if name and not profile:
         p = get(name)
         try:
@@ -726,7 +724,9 @@ def test(profile: dict[str, Any] | None = None, password: str | None = None, nam
             return {"ok": False, "error": str(exc), "needs_sign_in": True}
     started = time.perf_counter()
     try:
-        conn = s2.connect(**{**connect_kwargs(p, pw), "connect_timeout": 8}, autocommit=True)
+        from .db import open_connection
+
+        conn = open_connection({**connect_kwargs(p, pw), "connect_timeout": 8}, autocommit=True)
         try:
             cur = conn.cursor()
             cur.execute("SELECT @@memsql_version AS v, CURRENT_USER() AS u")

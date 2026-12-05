@@ -152,9 +152,10 @@ def _raw(conn: Any) -> Any:
     return getattr(conn, "_conn", conn)
 
 
-def open_connection(kwargs: dict[str, Any], **extra: Any) -> Any:
+def open_connection(kwargs: dict[str, Any], *, track: bool = True, **extra: Any) -> Any:
     """``s2.connect(**kwargs, **extra)`` that gives up after ``netguard.CONNECT_DEADLINE_S`` (a login that hangs after
-    the TCP connect – a half-open network – would otherwise wait for good); the socket is watched (``netguard.track``)."""
+    the TCP connect – a half-open network – would otherwise wait for good); the socket is watched (``netguard.track``)
+    unless ``track`` is False (a standby's connections: the server that takes them over watches them)."""
     box: dict[str, Any] = {}
     lock = threading.Lock()
     done = threading.Event()
@@ -188,7 +189,7 @@ def open_connection(kwargs: dict[str, Any], **extra: Any) -> Any:
         raise box["error"]
     conn = box["conn"]
     sock = getattr(_raw(conn), "_sock", None)
-    if sock is not None:
+    if sock is not None and track:
         netguard.track(sock, "singlestore")
     return conn
 

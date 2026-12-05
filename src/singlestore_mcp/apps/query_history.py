@@ -1072,9 +1072,8 @@ def profile_event(key: str, timeout_s: float = 300) -> dict[str, Any]:
     import json
     import uuid
 
-    import singlestoredb as s2
-
     from .. import compare, connections
+    from ..db import open_connection
 
     event = _event(key)
     target, why_not = ((None, "Only the start of this run's SQL was kept locally, so it can't be profiled.")
@@ -1084,7 +1083,7 @@ def profile_event(key: str, timeout_s: float = 300) -> dict[str, Any]:
     job = uuid.uuid4().hex[:10]
     # The marker carries "job=…" so compare._kill finds (and only cancels) this very statement.
     marker = f"{_MARKER[:-3]} job={job} */"
-    conn = s2.connect(**connections.connect_kwargs(connections.active()), autocommit=True, parse_json=False)
+    conn = open_connection(connections.connect_kwargs(connections.active()), autocommit=True, parse_json=False)
     timer = None
     try:
         cur = conn.cursor()
