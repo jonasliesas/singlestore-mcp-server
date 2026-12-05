@@ -1383,6 +1383,15 @@ window.addEventListener("s2:connection-changed", () => {
   state.detail = {}; state.openUser = null;
   load(state.tab);
 });
+// Back after a network break: read again what failed meanwhile (only what shows a load error; another tab that
+// failed is read when it opens).
+window.addEventListener("s2:reconnected", (e) => {
+  if (e.detail?.service !== "singlestore") return;
+  for (const t of Object.keys(state.errors)) { if (t === state.tab) load(t); else if (!state[t]) delete state.errors[t]; }
+  if (state.capErr) loadCap();
+  const u = state.openUser && state.detailErr[state.openUser] ? state.users?.users?.find((x) => ukey(x) === state.openUser) : null;
+  if (u) loadDetail(u);
+});
 // The Workspace can hand over a tab ("s2-open-view" with {tab}) when the view is already open.
 window.addEventListener("s2:set-sql", (e) => { if (e.detail?.tab && LOADERS[e.detail.tab]) setTab(e.detail.tab); });
 

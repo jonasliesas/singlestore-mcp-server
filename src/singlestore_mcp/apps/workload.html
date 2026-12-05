@@ -966,6 +966,12 @@ await S2.connect({
   onToolCancelled() { if (!state.data) mainEl.replaceChildren(h("div", { class: "s2-empty" }, "Cancelled.")); },
 });
 window.addEventListener("s2:connection-changed", () => { state.databases = []; load(); loadDatabases(); });
+// Back after a network break: read again what failed meanwhile (only what shows a load error).
+window.addEventListener("s2:reconnected", (e) => {
+  if (e.detail?.service !== "singlestore") return;
+  if (state.error) load();
+  if (!state.databases.length) loadDatabases();
+});
 loadAssistantStatus();
 </script>
 </body>

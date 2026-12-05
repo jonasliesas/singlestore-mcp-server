@@ -184,3 +184,25 @@ def test_timer_renders_wait_for_a_pressed_button(page: str) -> None:
     mousedown and a re-render's mouseup was lost): their render is wrapped with S2.holdWhilePressed."""
     src = (APPS_DIR / f"{page}.html").read_text(encoding="utf-8")
     assert "render = S2.holdWhilePressed(render);" in src
+
+
+def test_saved_tab_renders_wait_for_a_pressed_button() -> None:
+    """The Query History's Saved tab re-renders on its own (the test capture's poll, every 2 s): held like render."""
+    src = (APPS_DIR / "query_history.html").read_text(encoding="utf-8")
+    assert "renderSaved = S2.holdWhilePressed(renderSaved);" in src
+
+
+@pytest.mark.parametrize("page", ["schema_explorer", "sql_editor", "workload", "security", "config", "connections"])
+def test_views_reload_what_failed_after_a_reconnect(page: str) -> None:
+    """Back after a network break, the Workspace sends "s2-reconnected": these views read again what shows a load
+    error (each handler only reloads failed parts)."""
+    src = (APPS_DIR / f"{page}.html").read_text(encoding="utf-8")
+    assert 'window.addEventListener("s2:reconnected"' in src
+
+
+def test_query_grid_never_reruns_a_result_unasked() -> None:
+    """The grid runs SQL only from its Run button: a result whose rows the server no longer keeps shows an error (the
+    active connection may be another one by now) instead of being run again behind the user's back."""
+    src = (APPS_DIR / "query_grid.html").read_text(encoding="utf-8")
+    assert src.count('S2.callTool("query_grid", ') == 1
+    assert 'window.addEventListener("s2:connection-changed"' in src

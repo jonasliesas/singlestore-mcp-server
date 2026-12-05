@@ -3083,6 +3083,13 @@ window.addEventListener("s2:connection-changed", async (e) => {
   S2.toast(`Connected to ${e.detail.name}`, "ok");
 });
 
+// Back after a network break: read again what failed meanwhile (only what shows a load error).
+window.addEventListener("s2:reconnected", (e) => {
+  if (e.detail?.service !== "singlestore") return;
+  if (!state.databases.length) refreshDatabases({ force: true });
+  for (const [db, s] of state.schemas) if (s.status === "error") loadSchema(db, true);
+});
+
 // Hand-off from another workspace view (e.g. the Explorer's "Query in grid").
 // The editor text is the user's autosaved work: hand-offs add their SQL
 // below it and select it (Run then runs just that) instead of replacing it.

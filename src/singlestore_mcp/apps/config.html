@@ -250,6 +250,8 @@ async function loadDocs(force) {
 }
 
 window.addEventListener("s2:connection-changed", () => { state.data = null; render(); refresh(true).then(() => { if (!state.data?.docs) loadDocs(false); }); });
+// Back after a network break: read again if the last read failed.
+window.addEventListener("s2:reconnected", (e) => { if (e.detail?.service === "singlestore" && state.error && !state.loading) refresh(true); });
 
 let started = false;
 await S2.connect({

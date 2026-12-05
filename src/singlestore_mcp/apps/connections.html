@@ -53,7 +53,7 @@
 const { h } = S2;
 const root = document.getElementById("root");
 const cleanError = (e) => String(e?.message ?? e).replace(/^Error executing tool [\w-]+:\s*/, "");
-const st = { data: null, results: {}, editing: null, busy: null };
+const st = { data: null, results: {}, editing: null, busy: null, loadError: false };
 
 const headEl = h("div", { class: "cx-head" });
 const formEl = h("div", { class: "cx-form", hidden: true });
@@ -474,10 +474,12 @@ function edit(c) {
 
 // ---------------------------------------------------------------- actions
 async function load() {
-  try { st.data = await S2.callTool("connections_state", {}); }
-  catch (err) { listEl.replaceChildren(S2.errorBox(new Error(cleanError(err)))); return; }
+  try { st.data = await S2.callTool("connections_state", {}); st.loadError = false; }
+  catch (err) { st.loadError = true; listEl.replaceChildren(S2.errorBox(new Error(cleanError(err)))); return; }
   render();
 }
+// Back after a network break: read the list again if it failed.
+window.addEventListener("s2:reconnected", () => { if (st.loadError) load(); });
 async function activate_(name) { return activate(name); }
 async function activate(name) {
   st.busy = `use:${name}`; render();
