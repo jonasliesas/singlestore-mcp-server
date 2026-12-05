@@ -49,7 +49,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import compare, fileio
+from . import compare, fileio, trace_guard
 from .paths import data_dir
 
 MAX_STATEMENTS = 50
@@ -272,92 +272,15 @@ def tag(workload: str, sid: str) -> str:
 
 
 # ------------------------------------------------------------------ optional: trace every query during a run
-# Needs the ALTER EVENT TRACE permission (reading MV_TRACE_EVENTS_STATUS needs it too, which makes it the check).
-# The Query_completion trace's configuration is saved to a file before it changes, so it is put back after
-# the run, or by the next run / server start if the server stopped in between.
+# Needs the ALTER EVENT TRACE permission. The change and setting it back go through trace_guard (one note for the
+# Studio's changes, shared with the Query History's test captures; never stacked, never set back on another cluster).
 
-def _restore_file() -> Path:
-    return data_dir("workloads") / "trace-restore.json"  # this Studio's own, also with a shared folder
-
-
-def _trace_status() -> dict[str, Any] | None:
-    from .db import db
-
-    rows = db.execute("/* s2-workload */ SELECT * FROM information_schema.MV_TRACE_EVENTS_STATUS")[1]
-    for r in rows:
-        low = {k.lower(): v for k, v in r.items()}
-        if str(low.get("event_type") or low.get("event") or low.get("name") or "").lower() == "query_completion":
-            return low
-    return None
-
-
-def _with_clause(config: Any) -> str:
-    """CONFIGURATION (JSON object of setting -> value) as the WITH (...) list of CREATE EVENT TRACE."""
-    cfg = json.loads(config) if isinstance(config, str) else dict(config or {})
-    parts = []
-    for k, v in cfg.items():
-        if not re.match(r"^\w+$", str(k)):
-            raise ValueError(f"unexpected setting {k!r}")
-        val = str(v).strip().lower()
-        if val in ("on", "off", "true", "false", "1", "0") and not k.lower().endswith("_ms"):
-            val = "on" if val in ("on", "true", "1") else "off"
-        elif not re.match(r"^-?\d+(\.\d+)?$", val):
-            raise ValueError(f"unexpected value {v!r} for {k}")
-        parts.append(f"{k} = {val}")
-    return ", ".join(parts)
-
-
-def trace_begin() -> str:
-    """Trace every query (Duration_threshold_ms = 0). Returns a note for the run."""
-    from .db import db
-
-    recover_trace()
+def trace_begin(seconds: float) -> trace_guard.Change:
+    """Trace every query for the run (Duration_threshold_ms = 0). The Change's note goes into the run's notes."""
     try:
-        prev = _trace_status()
-    except Exception as exc:  # noqa: BLE001 - typically no ALTER EVENT TRACE permission
-        return f"Not tracing every query: the trace settings can't be read ({str(exc)[:160]}). Needs the ALTER EVENT TRACE permission."
-    prev_cfg = prev.get("configuration") if prev else None
-    if prev_cfg:
-        try:
-            _with_clause(prev_cfg)  # must be restorable before anything changes
-        except (ValueError, TypeError) as exc:
-            return f"Not tracing every query: the current trace configuration couldn't be read back safely ({exc})."
-    _restore_file().write_text(json.dumps({"existed": bool(prev), "configuration": prev_cfg, "saved": time.time()}), encoding="utf-8")
-    try:
-        if prev:
-            db.execute("DROP EVENT TRACE Query_completion", fetch=False)
-        db.execute("CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 0, "
-                   "Trace_all_failed_executions = on)", fetch=False)
-    except Exception as exc:  # noqa: BLE001
-        recover_trace()
-        return f"Not tracing every query: {str(exc)[:200]}"
-    return ("Every query was traced during this run (Query_completion, Duration_threshold_ms = 0), so all executions are in "
-            "Query History; tracing adds some overhead, so compare traced runs only with traced runs.")
-
-
-def recover_trace() -> str | None:
-    """Put back the trace configuration saved by trace_begin (no-op when nothing is saved)."""
-    from .db import db
-
-    path = _restore_file()
-    if not path.is_file():
-        return None
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    try:
-        try:
-            db.execute("DROP EVENT TRACE Query_completion", fetch=False)
-        except Exception:  # noqa: BLE001 - there may be none
-            pass
-        if saved.get("existed") and saved.get("configuration"):
-            db.execute(f"CREATE EVENT TRACE Query_completion WITH ({_with_clause(saved['configuration'])})", fetch=False)
-        elif saved.get("existed"):
-            db.execute("CREATE EVENT TRACE Query_completion", fetch=False)
-    except Exception as exc:  # noqa: BLE001 - keep the file so the next attempt can retry
-        return (f"Couldn't restore the Query_completion trace: {str(exc)[:200]}. Previous configuration: "
-                f"{saved.get('configuration')}")
-    path.unlink(missing_ok=True)
-    return None
-
+        return trace_guard.begin("workload run", seconds)
+    except RuntimeError as exc:
+        return trace_guard.Change(None, False, f"Not tracing every query: {str(exc)[:200]}")
 
 # ------------------------------------------------------------------ statistics
 
@@ -461,7 +384,8 @@ class _Run:
         self.conn_ids: dict[int, int] = {}
         self.source = None
         self.notes: list[str] = []
-        self.traced = False
+        self.traced = False  # every query traced during the run (by this run, or the trace already was)
+        self.trace_change: trace_guard.Change | None = None
 
     # -- recording
     # -- clock (tests swap these for a faster one)
@@ -642,9 +566,9 @@ class _Run:
                 self.notes.append(f"Only {len(conns)} of {n} connections could be opened: {errors[0] if errors else ''}")
             self._rtt(conns[0][0])
             if self.settings.get("trace_all"):
-                note = trace_begin()
-                self.traced = note.startswith("Every query")
-                self.notes.append(note)
+                self.trace_change = trace_begin(self.settings["duration_s"] + 120)
+                self.traced = not self.trace_change.note.startswith("Not tracing")
+                self.notes.append(self.trace_change.note)
             self.state = "running"
             self.started = time.time()  # the measured window starts now (connecting isn't part of it)
             self.t0 = self._now()
@@ -658,10 +582,9 @@ class _Run:
         finally:
             self.finished_perf = self._now()
             self.finished = self.started + self.elapsed()  # start + duration, or the time of Stop
-            if self.traced:
-                problem = recover_trace()
-                if problem:
-                    self.notes.append(problem)
+            problem = trace_guard.end(self.trace_change)
+            if problem:
+                self.notes.append(f"The event trace wasn't set back: {problem}")
             for conn, _ in conns:
                 try:
                     conn.close()

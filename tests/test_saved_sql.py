@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
 import pytest
 
-from singlestore_mcp import history_store, saved_sql
+from singlestore_mcp import history_store, saved_sql, trace_guard
 
 
 @pytest.fixture(autouse=True)
 def _home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("SINGLESTORE_MCP_HOME", str(tmp_path))
+    monkeypatch.setattr(trace_guard, "_mine", set())
     monkeypatch.setattr(saved_sql, "SAMPLE_EVERY_S", 0.05)
     monkeypatch.setattr(saved_sql, "_current", None)
 
@@ -33,14 +35,6 @@ def test_a_saved_statement_is_starred_on_every_run_and_in_the_plan_cache() -> No
     assert saved_sql.remove(stmt=item["stmt"]) and saved_sql.keys() == []
     with pytest.raises(ValueError):
         saved_sql.add("   ")
-
-
-def test_the_trace_is_created_again_only_from_known_options_and_plain_values() -> None:
-    cfg = {"Query_text": "on", "Duration_threshold_ms": 1000, "Trace_all_failed_executions": True,
-           "Enhanced_stats_collection": "LITE", "Something_else": 1}
-    assert saved_sql.create_sql(cfg) == ("CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 1000,"
-                                         " Trace_all_failed_executions = on, Enhanced_stats_collection = lite)")
-    assert saved_sql.create_sql({"Query_text": "on); DROP DATABASE x; --"}) == "CREATE EVENT TRACE Query_completion"
 
 
 class FakeCluster:
@@ -74,17 +68,25 @@ class FakeCluster:
                      "sql": "SELECT slow FROM big WHERE k = 'abc'"}]
         if "NOW(6)" in sql:
             return [{"now": "2026-12-05 10:00:00.000000"}]
-        if sql.startswith(("DROP EVENT TRACE", "CREATE EVENT TRACE")):  # (saved_sql._q adds its marker; replaced here)
-            self.ddl.append(sql)
+        raise AssertionError(sql)
+
+    def ddl_q(self, sql: str) -> list[dict[str, Any]]:
+        """trace_guard's DROP / CREATE (its marker left out here); the trace follows them."""
+        self.ddl.append(sql)
+        if sql.startswith("DROP EVENT TRACE"):
+            if self.trace is None:
+                raise RuntimeError("Event trace doesn't exist")
+            self.trace = None
+        elif sql.startswith("CREATE EVENT TRACE"):
             if self.fail_create and "Duration_threshold_ms = 0" in sql:
                 raise RuntimeError("Access denied; you need ALTER EVENT TRACE")
-            return []
-        raise AssertionError(sql)
+            m = re.search(r"WITH \((.*)\)", sql)
+            self.trace = dict(p.split(" = ") for p in m.group(1).split(", ")) if m else {}
+        return []
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, cluster: FakeCluster, full: bool) -> dict[str, Any]:
-    monkeypatch.setattr(saved_sql, "_q", cluster.q)
-    monkeypatch.setattr(saved_sql, "_trace_config", lambda: (cluster.trace is not None, cluster.trace or {}))
+    _wire(monkeypatch, cluster)
     st = saved_sql.start("SAS job", 5, full_text=full)
     assert st["state"] in ("starting", "capturing")
     time.sleep(0.3)
@@ -94,6 +96,12 @@ def _run(monkeypatch: pytest.MonkeyPatch, cluster: FakeCluster, full: bool) -> d
         time.sleep(0.05)
     return saved_sql.status()
 
+
+def _wire(monkeypatch: pytest.MonkeyPatch, cluster: FakeCluster) -> None:
+    monkeypatch.setattr(saved_sql, "_q", cluster.q)
+    monkeypatch.setattr(trace_guard, "_q", cluster.ddl_q)
+    monkeypatch.setattr(trace_guard, "_config", lambda: (cluster.trace is not None, dict(cluster.trace or {})))
+    monkeypatch.setattr(trace_guard, "_cluster", lambda: {"name": "Zeus", "cluster": "zeus:3306"})
 
 def test_a_test_lists_every_statement_that_ran_also_the_fast_ones(monkeypatch: pytest.MonkeyPatch) -> None:
     cluster = FakeCluster()
@@ -135,21 +143,21 @@ def test_without_the_privilege_the_trace_is_put_back_and_the_test_says_why(monke
 
 
 def test_a_test_cut_off_mid_way_sets_the_trace_back_at_the_next_start(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    cluster = FakeCluster()
-    monkeypatch.setattr(saved_sql, "_q", cluster.q)
-    # What a full-text test notes before it changes the trace; the Studio then stopped.
-    (tmp_path / "capture_trace_restore.json").write_text(json.dumps(
-        {"active": True, "config": {"Query_text": "on", "Duration_threshold_ms": 250}}), encoding="utf-8")
+    cluster = FakeCluster(trace={"Query_text": "on", "Duration_threshold_ms": "0", "Trace_all_failed_executions": "on"})
+    _wire(monkeypatch, cluster)
+    # What a full-text test notes before it changes the trace; then the Studio stopped (another process now).
+    (tmp_path / "trace-restore.json").write_text(json.dumps(
+        {"id": "x", "owner": "test capture", "pid": None, "cluster": "zeus:3306", "connection": "Zeus", "until": 0,
+         "active": True, "config": {"Query_text": "on", "Duration_threshold_ms": 250}}), encoding="utf-8")
     assert saved_sql.pending_restore()["sql"].endswith("Duration_threshold_ms = 250)")
     assert saved_sql.recover() is None
     assert cluster.ddl == ["DROP EVENT TRACE Query_completion",
                            "CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 250)"]
     assert saved_sql.pending_restore() is None
 
-
 def test_one_test_at_a_time_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     cluster = FakeCluster()
-    monkeypatch.setattr(saved_sql, "_q", cluster.q)
+    _wire(monkeypatch, cluster)
     st = saved_sql.start("", 99999, full_text=False)
     assert st["seconds"] == saved_sql.PLAIN_MAX_S and st["name"].startswith("Test ")
     with pytest.raises(RuntimeError, match="already running"):
@@ -158,7 +166,6 @@ def test_one_test_at_a_time_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     deadline = time.monotonic() + 10
     while saved_sql.status()["state"] not in ("done", "failed") and time.monotonic() < deadline:
         time.sleep(0.05)
-    monkeypatch.setattr(saved_sql, "_trace_config", lambda: (False, {}))
     st = saved_sql.start("full", 99999, full_text=True)
     assert st["seconds"] == saved_sql.FULL_MAX_S
     saved_sql.stop()

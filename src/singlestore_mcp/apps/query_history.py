@@ -1412,9 +1412,15 @@ _IDEMPOTENT = ToolAnnotations(idempotentHint=True)
 
 
 def _saved_overview() -> dict[str, Any]:
-    problem = saved_sql.recover()
+    # Read only: a change of the event trace left by a cut-off run is set back at the Studio's start and before the
+    # next full-text test (trace_guard), never by reading this list (the browser re-sends read-only calls).
+    pend = saved_sql.pending_restore()
+    problem = None
+    if pend and not pend.get("running"):
+        problem = (f"changed on {pend.get('connection') or pend.get('cluster') or 'the cluster'} by a {pend.get('owner')} "
+                   f"at {pend.get('at') or '?'}")
     return {"items": saved_sql.items(), "tests": saved_sql.tests(), "capture": saved_sql.status(),
-            "pending_restore": saved_sql.pending_restore(), "restore_error": problem, "keys": saved_sql.keys(),
+            "pending_restore": pend, "restore_error": problem, "keys": saved_sql.keys(),
             "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S}
 
 
@@ -1423,6 +1429,17 @@ def saved_sql_list() -> CallToolResult:
     """Saved statements, test captures (summaries) and a running test's status."""
     data = _saved_overview()
     return tool_result(f"{len(data['items'])} saved statements, {len(data['tests'])} tests", data)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY)
+def saved_sql_restore_trace() -> CallToolResult:
+    """Set the event trace back now, after a run that changed it was cut off (only on the cluster it was changed on,
+    never while that run is still going)."""
+    problem = saved_sql.recover()
+    data = _saved_overview()
+    if problem:
+        data["restore_error"] = problem
+    return tool_result("Set back" if not data["pending_restore"] else f"Not set back: {problem}", data)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_IDEMPOTENT)

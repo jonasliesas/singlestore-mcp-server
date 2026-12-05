@@ -77,7 +77,7 @@ class FakeCluster:
 
 
 def main() -> None:
-    from singlestore_mcp import saved_sql, server_impl
+    from singlestore_mcp import saved_sql, server_impl, trace_guard
     from singlestore_mcp.apps import cluster_monitor, query_history
     from singlestore_mcp.apps.browser_view import BrowserView
 
@@ -86,7 +86,9 @@ def main() -> None:
     cluster_monitor.history = lambda: []
     cluster = FakeCluster()
     saved_sql._q = cluster.q
-    saved_sql._trace_config = lambda: (True, {"Query_text": "on", "Duration_threshold_ms": 1000})
+    trace_guard._q = cluster.q
+    trace_guard._config = lambda: (True, {"Query_text": "on", "Duration_threshold_ms": 1000})
+    trace_guard._cluster = lambda: {"name": "Offline", "cluster": "offline:3306"}
     saved_sql.SAMPLE_EVERY_S = 0.2
 
     view = BrowserView(server_impl.mcp, port=0)

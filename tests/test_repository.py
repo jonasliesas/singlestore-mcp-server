@@ -427,7 +427,9 @@ def test_workloads_are_shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert [w["name"] for w in workload.list_workloads()] == ["zz shared"]
     workload.delete("zz shared")
     assert workload.list_workloads() == [] and not (shared / ".workloads.lock").exists()
-    assert workload._restore_file().parent == tmp_path / "bob" / "workloads", "trace settings stay per Studio"
+    from singlestore_mcp import trace_guard
+
+    assert trace_guard._file().parent == tmp_path / "bob", "trace settings stay per Studio"
 
 
 def test_admin_sees_every_users_open_alerts(tmp_path: Path) -> None:

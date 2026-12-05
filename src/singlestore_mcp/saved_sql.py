@@ -12,10 +12,10 @@ Test captures: every statement that ran on the cluster during a short period, ke
 - the trace's runs in the period (MV_TRACE_EVENTS): full text of each run the trace kept.
 
 Optionally ("full text for every run") the Query_completion event trace is set to 0 ms for the test (DROP + CREATE:
-there is no ALTER) and set back afterwards, with the settings it had. That needs ALTER EVENT TRACE, and the
-documentation warns that 0 ms costs the cluster something, so the period is at most ``FULL_MAX_S``. The settings
-to restore are written to a file before the trace is changed, so a crash or a stop mid-test restores them at the
-next start (``recover``). The test's events are read before the trace is set back.
+there is no ALTER) and set back afterwards, with the settings it had, through ``trace_guard`` (shared with the
+workloads' "trace every query": it never stacks two changes, never sets back a run still going or on another
+cluster). That needs ALTER EVENT TRACE, and the documentation warns that 0 ms costs the cluster something, so the
+period is at most ``FULL_MAX_S``. The test's events are read before the trace is set back.
 
 Stored per user in ``saved_sql.json`` in the data folder (the server version: each user's own folder).
 """
@@ -25,13 +25,12 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import re
 import threading
 import time
 import uuid
 from typing import Any
 
-from . import fileio, history_store
+from . import fileio, history_store, trace_guard
 from .paths import data_dir
 
 log = logging.getLogger(__name__)
@@ -44,17 +43,11 @@ MAX_RUNS = 5000            # runs kept per test
 MAX_SQL = 20000            # characters kept of one statement
 MAX_ITEMS = 2000
 MAX_TESTS = 50
-TRACE_OPTIONS = ("Query_text", "Duration_threshold_ms", "Trace_all_failed_executions", "Enhanced_stats_collection")
-
 _lock = threading.RLock()
 
 
 def _file():
     return data_dir() / "saved_sql.json"
-
-
-def _restore_file():
-    return data_dir() / "capture_trace_restore.json"
 
 
 def _now() -> str:
@@ -169,95 +162,12 @@ def _store_test(t: dict[str, Any]) -> None:
         _save(data)
 
 
-# ------------------------------------------------------------------ the event trace (full text mode)
+# ------------------------------------------------------------------ cluster reads
 
 def _q(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     from .db import db
 
     return db.execute(f"{MARKER} {sql}", params)[1]
-
-
-def _option(key: str, value: Any) -> str | None:
-    """``key = value`` for CREATE EVENT TRACE, only for known options and plain values (never raw text)."""
-    if key not in TRACE_OPTIONS or value is None:
-        return None
-    if isinstance(value, bool):
-        return f"{key} = {'on' if value else 'off'}"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f"{key} = {int(value)}"
-    text = str(value).strip()
-    if re.fullmatch(r"\d+", text):
-        return f"{key} = {int(text)}"
-    if re.fullmatch(r"[A-Za-z]+", text):
-        return f"{key} = {text.lower()}"
-    return None
-
-
-def create_sql(config: dict[str, Any]) -> str:
-    opts = [o for o in (_option(k, config.get(k)) for k in TRACE_OPTIONS) if o]
-    return "CREATE EVENT TRACE Query_completion" + (f" WITH ({', '.join(opts)})" if opts else "")
-
-
-def _trace_config() -> tuple[bool, dict[str, Any]]:
-    """(active, its configuration) of the Query_completion trace now."""
-    from .apps.query_history import trace_status
-
-    st = trace_status()
-    if st.get("error"):
-        raise RuntimeError(f"Couldn't read the event trace's settings: {st['error']}")
-    active = [n["config"] for n in st.get("nodes", []) if n.get("active")]
-    cfg = active[0] if active else {}
-    return bool(active), {k: cfg[k] for k in TRACE_OPTIONS if k in cfg}
-
-
-def _set_full_trace() -> dict[str, Any]:
-    """Note the trace's settings (in a file first), then trace every run with its text. Returns the old settings."""
-    active, config = _trace_config()
-    old = {"active": active, "config": config, "at": _now()}
-    fileio.write_json(_restore_file(), old)
-    log.info("capture: event trace to 0 ms (was %s)", create_sql(config) if active else "off")
-    if active:
-        _q("DROP EVENT TRACE Query_completion")
-    try:
-        _q("CREATE EVENT TRACE Query_completion WITH (Query_text = on, Duration_threshold_ms = 0,"
-           " Trace_all_failed_executions = on)")
-    except Exception:
-        restore_trace()
-        raise
-    return old
-
-
-def restore_trace() -> str | None:
-    """Set the trace back to the noted settings (and forget them). None when done, else the reason (the noted
-    settings stay, so the next try or start does it)."""
-    path = _restore_file()
-    try:
-        old = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    try:
-        try:
-            _q("DROP EVENT TRACE Query_completion")
-        except Exception as exc:  # noqa: BLE001 - not there (CREATE failed): nothing to drop
-            if "exist" not in str(exc).lower() and "unknown" not in str(exc).lower():
-                raise
-        if old.get("active"):
-            _q(create_sql(old.get("config") or {}))
-    except Exception as exc:  # noqa: BLE001 - reported; the file stays for the next try
-        log.error("capture: couldn't restore the event trace: %s", exc)
-        return str(exc)[:300]
-    path.unlink(missing_ok=True)
-    log.info("capture: event trace restored (%s)", create_sql(old.get("config") or {}) if old.get("active") else "off")
-    return None
-
-
-def pending_restore() -> dict[str, Any] | None:
-    """Settings noted by a full-text test that didn't set them back (the Studio stopped mid-test)."""
-    try:
-        old = json.loads(_restore_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return {**old, "sql": create_sql(old.get("config") or {}) if old.get("active") else "DROP EVENT TRACE Query_completion"}
 
 
 # ------------------------------------------------------------------ the capture
@@ -314,10 +224,12 @@ class _Capture:
                 s["times"] += 1
 
     def _run(self) -> None:
-        old = None
+        change: trace_guard.Change | None = None
         try:
             if self.full_text:
-                old = _set_full_trace()
+                change = trace_guard.begin("test capture", self.seconds + 30)
+                if not change.changed and change.note.startswith("Not tracing"):
+                    raise RuntimeError(change.note)
             t0 = _q("SELECT NOW(6) AS now")[0]["now"]
             before = _plans()
             self.state = "capturing"
@@ -332,20 +244,20 @@ class _Capture:
             ended = time.time()
             after = _plans()
             events = _q(_EVENTS_SQL, (t0, MAX_RUNS))
-            restored = restore_trace() if self.full_text else None
-            _store_test(self._result(before, after, events, ended, old, restored))
+            restored = trace_guard.end(change)
+            change, done = None, change
+            _store_test(self._result(before, after, events, ended, done, restored))
             self.state = "done"
         except Exception as exc:  # noqa: BLE001 - shown in the app
             self.error = str(exc)[:500]
             self.state = "failed"
             log.error("capture %s failed: %s", self.id, exc)
-            if self.full_text:
-                restored = restore_trace()
-                if restored:
-                    self.error += f" (the event trace wasn't set back: {restored})"
+            restored = trace_guard.end(change)
+            if restored:
+                self.error += f" (the event trace wasn't set back: {restored})"
 
     def _result(self, before: dict, after: dict, events: list[dict[str, Any]], ended: float,
-                old: dict[str, Any] | None, restored: str | None) -> dict[str, Any]:
+                change: trace_guard.Change | None, restored: str | None) -> dict[str, Any]:
         # Every statement that ran in the period: plan cache runs after minus before, per aggregator, summed by
         # statement. A plan compiled during the test counts all its runs.
         stmts: dict[str, dict[str, Any]] = {}
@@ -396,9 +308,11 @@ class _Capture:
             s["avg_ms"] = round(s["total_ms"] / s["runs"], 2) if s["runs"] else None
             s["total_ms"] = round(s["total_ms"], 1)
         notes = []
-        if old is not None:
+        if change is not None and change.changed:
             notes.append("Full text: the event trace traced every run during the test"
                          + (" and was set back afterwards." if not restored else f", but couldn't be set back: {restored}"))
+        elif change is not None:
+            notes.append(f"Full text: {change.note}")
         return {
             "id": self.id, "name": self.name, "started": datetime.datetime.fromtimestamp(self.started).astimezone().isoformat(timespec="seconds"),
             "seconds": round(ended - self.started), "full_text": self.full_text,
@@ -416,9 +330,11 @@ def start(name: str, seconds: int, full_text: bool = False) -> dict[str, Any]:
     with _lock:
         if _current is not None and _current.state in ("starting", "capturing", "finishing"):
             raise RuntimeError("A test is already running")
-        problem = restore_trace()
-        if problem:
-            raise RuntimeError(f"The event trace from an earlier test isn't set back yet: {problem}")
+        if full_text:
+            problem = trace_guard.recover()
+            pend = trace_guard.pending()
+            if pend is not None and not pend["running"]:
+                raise RuntimeError(f"Can't trace every query now: {problem}")
         cap = max(5, min(int(seconds), FULL_MAX_S if full_text else PLAIN_MAX_S))
         _current = _Capture((name or "").strip()[:80] or f"Test {datetime.datetime.now():%Y-%m-%d %H:%M}", cap, full_text)
         _current.thread.start()
@@ -439,8 +355,11 @@ def status() -> dict[str, Any] | None:
 
 
 def recover() -> str | None:
-    """At start (or when the Saved tab opens): set the trace back if a test was cut off. None when nothing is left."""
-    cur = _current
-    if cur is not None and cur.state in ("starting", "capturing", "finishing"):
-        return None
-    return restore_trace() if _restore_file().exists() else None
+    """At start: set the trace back if a run that changed it was cut off (``trace_guard.recover``: never a run still
+    going, never on another cluster). None when nothing is left."""
+    return trace_guard.recover()
+
+
+def pending_restore() -> dict[str, Any] | None:
+    """A change of the event trace not set back yet (``trace_guard.pending``)."""
+    return trace_guard.pending()
