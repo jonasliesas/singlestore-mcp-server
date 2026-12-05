@@ -237,7 +237,22 @@ review polish round on branch `claude/polish`).
   1 s (Linux) for a TCP retry – p95 530 ms at 5 calls a second for 10 users, now 57 ms. Hub, Studio (also the desktop
   browser view) and gateway servers queue 128 (`test_hub.py`).
 
+- **Review round 2026-12-05** (committed, not tested against a cluster yet): saved statements / test captures; one
+  `trace_guard` for every change of the event trace; pool leak and resend rules in `db.py`; desktop log rotation;
+  workloads that write / trace only from the Workload view; one alert check per interval across processes; view
+  races, stale state after a connection change and reconnect handlers; SAS run capture in the SQL Editor's
+  SingleStore tab. **Check on Zeus:** a CAS action's capture (SpeedyStore caslib), a full-text test, a traced
+  workload + capture at once.
+
 ## Backlog
+- From the 2026-12-05 review, not done yet: "Make a workload from this test" (replay at the measured rates, then
+  Compare); export / compare tests; Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
+  Explorer; Create / Edit pipeline in the Pipelines view; an alert when a saved statement gets X× slower; Export CSV
+  and Ask Claude in every view; one danger-confirm style; live top statements during a capture; VA-session capture
+  (CAS actions ↔ SQL by time, needs a CAS action log on Zeus); `*_ask` tools are marked read-only but start a
+  Claude job (re-sent after a reconnect); five places call `s2.connect` directly (query_history 1086, compare,
+  workload, preconnect); SQLite WAL for the shared history / metrics files; alerts checked by the collector only in
+  the server version; offline tests for `housekeeping.py` and `query_advisor`.
 - **Entra login in the server version** (asked 2026-10-31): today Entra / browser-SSO connections are refused in server
   mode (they sign in on the server's machine). Option 1, no app registration: the device-code flow with the Azure CLI
   client (Studio shows microsoft.com/devicelogin + a code; refresh token kept encrypted). **Tested 2026-11-01 on the
