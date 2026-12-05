@@ -63,6 +63,7 @@ const state = {
   filter: "",
   page: 0, pageSize: 100,
   view: [],            // row indices after filter + sort
+  staleFor: null,      // the connection switched to since these results were read (they're from the one before)
 };
 // Drop the SDK's "Error executing tool query_grid: " prefix for display.
 const cleanError = (e) => new Error(String(e?.message ?? e).replace(/^Error executing tool \w+:\s*/, ""));
@@ -73,6 +74,7 @@ let haystack = null;   // lowercased text per row, built on first filter
 function setData(data) {
   state.data = data;
   state.error = null;
+  state.staleFor = null;
   state.args = { sql: data.sql ?? state.args.sql, database: data.database ?? null, max_rows: data.max_rows ?? state.args.max_rows };
   numeric = Object.fromEntries((data.columns ?? []).map((c) => [c, S2.isNumericColumn(data.rows ?? [], c)]));
   haystack = null;
@@ -114,15 +116,20 @@ function recompute() {
 
 // The tool result the model sees has no rows (just a summary and a
 // result_id); the rows are fetched separately so they stay out of the model's
-// context. If the server no longer has the result, re-run the query.
+// context. If the server no longer has the result, say so: never re-run it
+// unasked (the active connection may be another one by now).
 async function withRows(data) {
   if (data.rows || !data.has_result_set || !data.result_id) return data;
   try {
     return { ...data, rows: (await S2.callTool("query_grid_rows", { result_id: data.result_id })).rows };
-  } catch {
-    const fresh = await S2.callTool("query_grid", { sql: data.sql, database: data.database, max_rows: data.max_rows });
-    return { ...fresh, rows: (await S2.callTool("query_grid_rows", { result_id: fresh.result_id })).rows };
+  } catch (e) {
+    loadArgsFrom(data);
+    throw new Error(`The rows of this result are no longer kept on the server (${cleanError(e).message}). Run the query again with Run below (it runs on the active connection).`);
   }
+}
+function loadArgsFrom(data) {
+  state.args = { sql: data.sql ?? state.args.sql, database: data.database ?? null, max_rows: data.max_rows ?? state.args.max_rows };
+  loadArgsIntoPanel();
 }
 
 // ---------- running ----------
@@ -228,6 +235,8 @@ function render() {
   } else if (!d.has_result_set) {
     parts.push(h("div", { class: "s2-empty" }, "The statement ran but returned no result set."));
   } else {
+    if (state.staleFor) parts.push(h("div", { class: "qg-warn", role: "status" },
+      `⚠ These results are from the previous connection; the active one is now ${state.staleFor}. Run the query again to read it there.`));
     for (const w of d.warnings ?? []) parts.push(h("div", { class: "qg-warn" }, "⚠ " + w));
     parts.push(renderBar(), renderGrid());
   }
@@ -368,6 +377,12 @@ function drawBody() {
 }
 
 // ---------- host wiring ----------
+// The Workspace switched the active connection: the results shown are the old connection's (nothing re-runs).
+window.addEventListener("s2:connection-changed", (e) => {
+  if (!state.data) return;
+  state.staleFor = e.detail?.name ?? "another connection";
+  render();
+});
 render();
 S2.onDisplayModeChange = render;
 await S2.connect({

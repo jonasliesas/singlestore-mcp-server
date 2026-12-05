@@ -932,7 +932,15 @@ let pollTick = 0;
 
 setInterval(() => { if (!S2.isHidden() && !state.dirty && !state.polling) load(); }, 20000);
 S2.onDisplayModeChange = () => render();
-S2.callTool("schema_explorer_databases", {}).then((r) => { state.databases = (r.databases ?? []).filter((d) => !d.system).map((d) => d.name); render(); }).catch(() => {});
+// The connection's databases (for the database pickers); read again when the active connection changes.
+let dbSeq = 0;
+function loadDatabases() {
+  const seq = ++dbSeq;
+  return S2.callTool("schema_explorer_databases", {})
+    .then((r) => { if (seq === dbSeq) { state.databases = (r.databases ?? []).filter((d) => !d.system).map((d) => d.name); render(); } })
+    .catch(() => {});
+}
+loadDatabases();
 // Statements from a SQL Editor outside the Workspace: the browser link carries the id they're kept under.
 let handoffId = null;
 async function takeHandoff() {
@@ -957,7 +965,7 @@ await S2.connect({
   },
   onToolCancelled() { if (!state.data) mainEl.replaceChildren(h("div", { class: "s2-empty" }, "Cancelled.")); },
 });
-window.addEventListener("s2:connection-changed", () => load());
+window.addEventListener("s2:connection-changed", () => { state.databases = []; load(); loadDatabases(); });
 loadAssistantStatus();
 </script>
 </body>
