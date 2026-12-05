@@ -12,6 +12,7 @@ recommendations. No Claude needed; the app can also hand the analysis to Claude.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -1306,9 +1307,19 @@ def _advisor_slice(result: dict[str, Any], keep: int = _ADVISOR_SLICE) -> dict[s
     queries, so it stays under Claude's size limit (70 tables were ~130 K characters); ``partial`` tells the app to
     load the whole (cached) result with query_history_advisor."""
     tables = result.get("tables") or []
-    if len(tables) <= keep and not any(t.get("examples") for t in tables):
+    if len(tables) <= keep and not any(t.get("examples") for t in tables) and _size(tables) <= _ADVISOR_CHARS:
         return result
-    return {**result, "tables": [{**t, "examples": []} for t in tables[:keep]], "partial": True}
+    kept = [{**t, "examples": []} for t in tables[:keep]]
+    while len(kept) > 1 and _size(kept) > _ADVISOR_CHARS:   # long recommendations: 10 tables were 47 K on Zeus
+        kept.pop()
+    return {**result, "tables": kept, "partial": True}
+
+
+_ADVISOR_CHARS = 28_000
+
+
+def _size(v: Any) -> int:
+    return len(json.dumps(v, default=str))
 
 
 # ------------------------------------------------------------------ Claude, in the app

@@ -10,6 +10,7 @@ off, or after a long gap) are two samples taken a second apart.
 from __future__ import annotations
 
 import datetime
+import json
 import threading
 import time
 from collections import deque
@@ -375,7 +376,27 @@ def cluster_monitor(tab: Literal["overview", "health", "queries", "memory", "dis
     data = collect()
     data["tab"] = tab
     summary = with_browser_link(_summary(data), data, "cluster_monitor", {"tab": tab} if tab != "overview" else {})
-    return tool_result(summary, data)
+    return tool_result(summary, _model_slice(data))
+
+
+# The opening result goes to Claude too (limit 50,000 characters); a busy 5 minutes of the plan cache passed that
+# (110 statements, 47 K). The view reads the whole list with cluster_monitor_data right after it opens.
+_MODEL_RECENT_CHARS = 20_000
+_MODEL_SQL_CHARS = 2_000
+
+
+def _model_slice(data: dict[str, Any]) -> dict[str, Any]:
+    recent = data.get("recent") or []
+    if len(json.dumps(recent, default=str)) <= _MODEL_RECENT_CHARS:
+        return data
+    kept, size = [], 0
+    for r in recent:
+        r = {**r, "sql": (r.get("sql") or "")[:_MODEL_SQL_CHARS]}
+        size += len(json.dumps(r, default=str))
+        if size > _MODEL_RECENT_CHARS:
+            break
+        kept.append(r)
+    return {**data, "recent": kept, "recent_partial": True}
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
