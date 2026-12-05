@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import sqlite_files
+
 MARKER = "/* s2-repository */"
 SCHEMA_VERSION = 2
 CHUNK = 500                # rows per INSERT
@@ -198,7 +200,7 @@ class Repository:
 
     # ------------------------------------------------------------ SQLite side
     def _sqlite(self, file: str) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.home / file), timeout=10)
+        conn = sqlite_files.connect(str(self.home / file))
         conn.row_factory = sqlite3.Row
         return conn
 

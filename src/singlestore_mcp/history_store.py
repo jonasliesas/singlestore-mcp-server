@@ -26,6 +26,7 @@ from typing import Any
 from .db import db
 from .paths import data_dir
 from .remote import LOCAL
+from .sqlite_files import connect as _open_sqlite
 
 # Every statement this server sends for its own bookkeeping starts with a "/* s2-… */" comment;
 # the history views leave those out.
@@ -458,7 +459,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 def connect() -> sqlite3.Connection:
     path = _path()
-    conn = sqlite3.connect(path, timeout=10)
+    conn = _open_sqlite(path)  # WAL + busy timeout: several processes share the file
     conn.row_factory = sqlite3.Row
     conn.execute(
         "CREATE TABLE IF NOT EXISTS runs ("
