@@ -793,5 +793,6 @@ def test_query_advisor_report_shows_every_table(ui, app_url, mcp) -> None:
     _open(page, app_url("query_advisor_report", {}))
     qh = find_frame(page, "Query History", 30)
     cards = qh.locator(".qh-adv-table")
-    expect(cards).to_have_count(len(full["tables"]), timeout=60_000)
+    # The page reads the history and then the cached advisor result: 30–45 s on a busy Zeus (2026-12-05).
+    expect(cards).to_have_count(len(full["tables"]), timeout=150_000)
     _no_problems(page, errors, "query advisor")
