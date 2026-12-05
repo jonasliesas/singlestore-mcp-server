@@ -125,27 +125,36 @@ function progressLine(p) {
     status);
 }
 
-async function refresh({ silent = false } = {}) {
-  if (state.loading) return;
+// One read at a time. Asked for while one is on its way (Refresh, after an action; not the timer), or with the
+// database changed meanwhile: read again when it is back. An answer for a database no longer shown is dropped.
+async function refresh({ silent = false, timer = false } = {}) {
+  if (state.loading) { if (!timer) state.again = true; return; }
   if (silent && document.querySelector(".s2-confirm")) return; // don't yank an open confirmation
   state.loading = true;
   if (!silent) render();
+  const database = state.database;
   try {
-    state.data = await S2.callTool("pipeline_monitor_data", state.database ? { database: state.database } : {});
-    state.error = null;
-    reportContext();
+    const data = await S2.callTool("pipeline_monitor_data", database ? { database } : {});
+    if (database === state.database) {
+      state.data = data;
+      state.error = null;
+      reportContext();
+    }
   } catch (e) {
-    state.error = e;
+    if (database === state.database) state.error = e;
   } finally {
     state.loading = false;
     render();
   }
+  const again = state.again || database !== state.database;
+  state.again = false;
+  if (again) refresh({ silent: true });
 }
 
 function setAuto(on) {
   state.auto = on;
   clearInterval(state.timer);
-  state.timer = on ? setInterval(() => { if (!S2.isHidden()) refresh({ silent: true }); }, AUTO_REFRESH_MS) : null;
+  state.timer = on ? setInterval(() => { if (!S2.isHidden()) refresh({ silent: true, timer: true }); }, AUTO_REFRESH_MS) : null;
   render();
 }
 

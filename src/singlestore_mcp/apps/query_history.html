@@ -233,7 +233,7 @@ const state = {
   saved: new Set(),      // statement keys of the saved statements (★)
   savedOnly: false,      // the list shows only saved statements
   savedTab: { loading: false, error: null, data: null, capture: null, tests: {}, openTest: null, openRows: new Set(), confirmDelete: null,
-    pollTimer: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false } },
+    confirmRemove: null, openDetails: {}, pollTimer: null, pollErrors: 0, pollError: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false } },
 };
 try { state.group = localStorage.getItem("qh-group") !== "0"; state.plansOn = localStorage.getItem("qh-plans") === "1"; } catch {}
 
@@ -1243,12 +1243,20 @@ function setSavedKeys(keys) {
   state.saved = new Set(keys ?? []);
 }
 
+// Statements being saved or removed: their buttons stay disabled until the call answers (also when re-rendered
+// meanwhile), so a double click saves once.
+const savingStmts = new Set();
+
 function saveButton(sql, database, stmt, stats, source = "Query History") {
   const saved = Boolean(stmt && state.saved.has(stmt));
-  return h("button", { class: "s2-btn", "aria-pressed": String(saved), disabled: !sql,
+  const busyKey = stmt || sql;
+  return h("button", { class: "s2-btn", "aria-pressed": String(saved), disabled: !sql || savingStmts.has(busyKey),
     title: saved ? "Saved: listed in the Saved tab. Click to remove it." : "Save this statement: listed in the Saved tab, and starred wherever it runs again",
     onclick: async (e) => {
       e.stopPropagation();
+      if (savingStmts.has(busyKey)) return;
+      savingStmts.add(busyKey);
+      e.currentTarget.disabled = true;
       try {
         const r = saved ? await S2.callTool("saved_sql_remove", { stmt })
           : await S2.callTool("saved_sql_save", { sql, database: database || null, source, stats });
@@ -1257,6 +1265,7 @@ function saveButton(sql, database, stmt, stats, source = "Query History") {
         // The Saved tab's list: read again now if it shows, else when it opens.
         if (state.tab === "saved") loadSaved(); else { state.savedTab.data = null; render(); }
       } catch (err) { S2.toast(`Couldn't ${saved ? "remove" : "save"}: ${err.message ?? err}`, "err"); }
+      finally { savingStmts.delete(busyKey); render(); }
     } }, saved ? "★ Saved" : "☆ Save");
 }
 
@@ -1279,12 +1288,17 @@ async function loadSaved() {
   finally { s.loading = false; if (state.tab === "saved") render(); }  // (the tab's label counts the saved too)
 }
 
-function pollCapture() {
+// Every 2 s while a test runs and the Saved tab shows; it pauses while the tab (or the view) is hidden and goes on
+// when it shows again (setTab -> loadSaved, "s2:visible"). Failed reads back off to 30 s and, after a few, say so.
+function pollCapture(delay = 2000) {
   const s = state.savedTab;
   clearTimeout(s.pollTimer);
   s.pollTimer = setTimeout(async () => {
+    s.pollTimer = null;
+    if (state.tab !== "saved" || S2.isHidden()) return;
     try {
       const r = await S2.callTool("capture_status", {});
+      s.pollErrors = 0; s.pollError = null;
       const was = s.capture;
       s.capture = r.capture;
       if (busyCapture(s.capture)) { pollCapture(); }
@@ -1293,10 +1307,18 @@ function pollCapture() {
         if (s.capture?.state === "failed") S2.toast(`The test failed: ${s.capture.error}`, "err");
         if (was) { await loadSaved(); if (s.openTest) loadTest(s.openTest); return; }
       }
-    } catch { pollCapture(); }
+    } catch (e) {
+      s.pollErrors += 1;
+      if (s.pollErrors >= 3) s.pollError = e;
+      pollCapture(Math.min(30000, 2000 * 2 ** s.pollErrors));
+    }
     if (state.tab === "saved") renderSaved();
-  }, 2000);
+  }, delay);
 }
+window.addEventListener("s2:visible", () => {
+  const s = state.savedTab;
+  if (state.tab === "saved" && busyCapture(s.capture) && !s.pollTimer) pollCapture(0);
+});
 
 async function startCapture() {
   const s = state.savedTab;
@@ -1336,6 +1358,7 @@ async function deleteTest(id) {
 }
 
 async function removeSaved(item) {
+  state.savedTab.confirmRemove = null;
   try {
     const r = await S2.callTool("saved_sql_remove", { id: item.id });
     setSavedKeys(r.keys);
@@ -1356,6 +1379,8 @@ function captureCard() {
           : c.state === "finishing" ? ` Finishing «${c.name}»: reading the plan cache and the runs${c.full_text ? ", then setting the event trace back" : ""}…`
           : ` Capturing «${c.name}»: ${fmt.duration(c.left_s)} left · ${fmt.number(c.seen)} statements seen running so far`,
         c.state === "capturing" ? h("button", { class: "s2-btn", onclick: stopCapture }, "Stop now") : null),
+      s.pollError ? h("div", { class: "s2-error", style: { marginTop: "8px" } },
+        `Couldn't read the test's status (${s.pollError.message ?? s.pollError}); trying again every ${Math.round(Math.min(30000, 2000 * 2 ** s.pollErrors) / 1000)} s.`) : null,
       h("p", { class: "s2-small s2-faint" }, "Run what you want to capture now (SAS jobs, reports, the application). The test is saved here when it ends, also if you close this window."));
   }
   const durations = DURATIONS.filter(([v]) => !f.full || v <= full);
@@ -1384,6 +1409,12 @@ function captureCard() {
         h("button", { class: "s2-btn", onclick: () => { f.confirm = false; renderSaved(); } }, "Cancel"))) : null);
 }
 
+// A <details> that stays open (or closed) across the tab's re-renders (the capture's poll re-renders every 2 s).
+function keptDetails(key, openByDefault, ...children) {
+  const kept = state.savedTab.openDetails;
+  return h("details", { class: "qh-more", open: kept[key] ?? openByDefault, ontoggle: (e) => { kept[key] = e.target.open; } }, ...children);
+}
+
 function testStatements(t) {
   const s = state.savedTab;
   const list = (t.statements ?? []).filter((x) => showOwn() || !x.own);
@@ -1403,7 +1434,7 @@ function testStatements(t) {
       const sql = x.example ?? x.sql;
       body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "5" },
         h("pre", { class: "s2-pre qh-sql" }, maskSecrets(sql)),
-        x.example && x.example !== x.sql ? h("details", { class: "qh-more" }, h("summary", {}, "As the plan cache has it (values replaced)"), h("pre", { class: "s2-pre" }, x.sql)) : null,
+        x.example && x.example !== x.sql ? keptDetails(`${k}:plan`, false, h("summary", {}, "As the plan cache has it (values replaced)"), h("pre", { class: "s2-pre" }, x.sql)) : null,
         x.not_in_plancache ? h("div", { class: "s2-small s2-faint" }, "Not in the plan cache (not planned, or evicted meanwhile): counted from its traced runs.") : null,
         h("div", { class: "qh-actions" },
           h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(sql); } }, "Copy SQL"),
@@ -1440,7 +1471,7 @@ function testRuns(t) {
           saveButton(r.sql, r.database, r.stmt, { ms: r.ms, user: r.user, test: t.name }, `Test: ${t.name}`)))));
     }
   }
-  return h("details", { class: "qh-more", open: t.full_text },
+  return keptDetails(`${t.id}:runs`, Boolean(t.full_text),
     h("summary", {}, `Each traced run with its full text (${fmt.number(runs.length)}${t.runs_limited ? ", the first only" : ""})`),
     h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table qh-table" },
       h("thead", {}, h("tr", {}, ["Finished", "Duration", "User", "Database", "Status", "SQL"].map((c) => h("th", { class: c === "Duration" ? "num" : "" }, c)))), body)));
@@ -1499,7 +1530,10 @@ function savedItems() {
           h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); copy(it.sql); } }, "Copy SQL"),
           editorButton(it.sql, it.database),
           h("button", { class: "s2-btn ghost", title: "The Queries tab, showing only saved statements", onclick: () => { state.savedOnly = true; setTab("queries"); } }, "Show runs in the history"),
-          h("button", { class: "s2-btn ghost", onclick: (e) => { e.stopPropagation(); removeSaved(it); } }, "Remove")))));
+          h("button", { class: "s2-btn ghost", onclick: (e) => {
+            e.stopPropagation();
+            if (s.confirmRemove === it.id) removeSaved(it); else { s.confirmRemove = it.id; renderSaved(); }
+          } }, s.confirmRemove === it.id ? "Click again to remove it" : "Remove")))));
     }
   }
   return h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
@@ -1525,6 +1559,8 @@ function renderSaved() {
     h("h2", { class: "qh-h2" }, `Saved statements (${(d.items ?? []).length})`),
     savedItems());
 }
+// Re-renders on the capture's poll: hold them while a button is pressed, or the click is lost (S2.holdWhilePressed).
+renderSaved = S2.holdWhilePressed(renderSaved);
 
 // ---------------------------------------------------------------- usage: most used tables, most active users
 const usageEl = h("div");
@@ -2103,18 +2139,25 @@ function planAge() {
   return s >= 1 ? `${Math.round(s)} s` : "";
 }
 
+const historyArgs = () => ({ min_ms: Math.round(state.minSeconds * 1000), ...(state.hours ? { hours: Number(state.hours) } : {}) });
+
+// One read at a time. A filter changed while one is on its way (runtime, period, a drill-through from Usage) reads
+// again when it is back, with the filter now chosen; a full refresh asked for meanwhile, likewise.
 async function refresh(full = false) {
-  if (state.loading) return;
+  if (state.loading) { if (full) state.fullAgain = true; render(); return; }
   state.loading = true;
   render();
+  const args = historyArgs();
   try {
-    state.data = await S2.callTool("query_history_data", { min_ms: Math.round(state.minSeconds * 1000),
-      ...(state.hours ? { hours: Number(state.hours) } : {}), ...(full ? { fresh: true } : {}) });
+    state.data = await S2.callTool("query_history_data", { ...args, ...(full ? { fresh: true } : {}) });
     state.error = null;
     if (state.data.saved) setSavedKeys(state.data.saved);
     if (state.selected && !state.data.events.some((e) => e.key === state.selected)) state.selected = null;
   } catch (e) { state.error = e; }
   finally { state.loading = false; render(); reportContext(); }
+  const again = state.fullAgain;
+  state.fullAgain = false;
+  if (again || JSON.stringify(historyArgs()) !== JSON.stringify(args)) refresh(again);
 }
 
 function setAuto(on) {

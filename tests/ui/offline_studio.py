@@ -7,6 +7,7 @@ Only for pages whose data comes from those functions (Query History, Cluster Mon
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from typing import Any
@@ -17,6 +18,7 @@ NOW = "2026-12-05 10:00:00"
 def history_data(min_ms: int = 1000, hours: float | None = None, limit: int = 5000, fresh: bool = False) -> dict[str, Any]:
     from singlestore_mcp import history_store, saved_sql
 
+    time.sleep(float(os.environ.get("OFFLINE_HISTORY_DELAY_S", "0")))  # a slow read, for tests of changes meanwhile
     sql = "SELECT name FROM customers WHERE id = 42"
     return {
         "min_ms": min_ms, "hours": hours, "limit": limit, "limited": False,

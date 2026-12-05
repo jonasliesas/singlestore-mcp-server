@@ -521,19 +521,27 @@ function copyButton(sql) {
   return h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); S2.copy(sql, "SQL copied"); } }, "Copy SQL");
 }
 
+// Statements being saved or removed: their buttons stay disabled until the call answers (also when re-rendered
+// meanwhile), so a double click saves once.
+const savingStmts = new Set();
+
 function saveButton(sql, database, stmt, stats) {
   const saved = Boolean(stmt && state.saved.has(stmt));
-  return h("button", { class: "s2-btn", "aria-pressed": String(saved),
+  const busyKey = stmt || sql;
+  return h("button", { class: "s2-btn", "aria-pressed": String(saved), disabled: savingStmts.has(busyKey),
     title: saved ? "Saved: listed in Query History → Saved. Click to remove it." : "Save this statement: listed in Query History → Saved, and starred wherever it runs again",
     onclick: async (e) => {
       e.stopPropagation();
+      if (savingStmts.has(busyKey)) return;
+      savingStmts.add(busyKey);
+      e.currentTarget.disabled = true;
       try {
         const r = saved ? await S2.callTool("saved_sql_remove", { stmt })
           : await S2.callTool("saved_sql_save", { sql, database: database || null, source: "Cluster Monitor", stats });
         state.saved = new Set(r.keys ?? []);
         S2.toast(saved ? "Removed from saved statements" : "Saved (Query History → Saved)", "ok");
-        render();
       } catch (err) { S2.toast(`Couldn't ${saved ? "remove" : "save"}: ${err.message ?? err}`, "err"); }
+      finally { savingStmts.delete(busyKey); render(); }
     } }, saved ? "★ Saved" : "☆ Save");
 }
 
