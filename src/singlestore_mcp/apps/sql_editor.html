@@ -1014,17 +1014,27 @@ function placeSql(sql) {
 }
 
 // ---------------------------------------------------------------- schema
+// The latest read per database: an older answer (a reload asked for meanwhile, or from before a connection change,
+// which clears this) never overwrites a newer one.
+let schemaSeq = 0;
+const schemaLatest = new Map();  // db -> number of its latest read
+
 async function loadSchema(db, force = false) {
   if (!db) return;
   const cur = state.schemas.get(db);
   if (!force && cur && cur.status !== "error") return;
+  const seq = ++schemaSeq;
+  schemaLatest.set(db, seq);
   state.schemas.set(db, { status: "loading" });
   renderTree();
+  let next;
   try {
-    state.schemas.set(db, { status: "ok", data: await S2.callTool("sql_editor_schema", { database: db }) });
+    next = { status: "ok", data: await S2.callTool("sql_editor_schema", { database: db }) };
   } catch (e) {
-    state.schemas.set(db, { status: "error", error: cleanError(e) });
+    next = { status: "error", error: cleanError(e) };
   }
+  if (schemaLatest.get(db) !== seq) return;
+  state.schemas.set(db, next);
   renderTree();
   refreshCompletion();
   if (db === state.database) refreshEmpty();
@@ -3065,6 +3075,7 @@ async function loadAssistantStatus() {
 // The workspace switched the active connection: new database list and schema.
 window.addEventListener("s2:connection-changed", async (e) => {
   state.schemas.clear();
+  schemaLatest.clear();  // reads still on their way are for the old connection
   await refreshDatabases({ force: true });
   if (state.database && !state.databases.includes(state.database)) chooseDatabase(state.databases.find((d) => !SYSTEM.has(d)) ?? null);
   else if (state.database) loadSchema(state.database, true);
