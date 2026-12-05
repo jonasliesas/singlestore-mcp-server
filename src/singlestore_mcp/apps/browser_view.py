@@ -46,7 +46,7 @@ SLOW_CALL_S = 5.0  # calls this slow are logged (the desktop Studio's log)
 HOST_NAME = "singlestore-browser-view"
 _HOST_PAGE = Path(__file__).with_name("browser_host.html")
 # Plain (non-app) tools the apps' buttons call.
-_EXTRA_TOOLS = {"start_pipeline", "stop_pipeline", "test_pipeline", "browser_link", "workload_status", "workload_stop"}
+_EXTRA_TOOLS = {"start_pipeline", "stop_pipeline", "test_pipeline", "get_pipeline_ddl", "browser_link", "workload_status", "workload_stop"}
 # Calls the page may send again after the connection dropped mid-call (besides read-only / idempotent tools):
 # an autosave just writes the latest text again.
 _REPEATABLE = {"sql_editor_save_draft"}

@@ -260,7 +260,7 @@ async function signOutSas(name) {
   if (r) { sas.data = r; delete sas.results[name]; renderSas(); }
 }
 async function removeSas(c, button) {
-  if (!(await S2.confirmInline(button, `Delete ${c.name} and its sign-in?`, "Delete"))) return;
+  if (!(await S2.confirmDanger({ title: `Delete ${c.name}?`, detail: "The SAS connection and its saved sign-in are removed from this PC.", confirmLabel: "Delete" }))) return;
   const r = await sasDo("delete", c.name, "sas_connection_delete", { name: c.name });
   if (r) { sas.data = r; delete sas.results[c.name]; renderSas(); S2.toast(`Deleted ${c.name}`, "ok"); if (c.active) announceSas(r.active); }
 }
@@ -510,7 +510,7 @@ async function signIn(name) {
 
 // New browser-view token (open browser tabs end; in the browser view this page moves to the new link itself).
 async function resetLinks(button) {
-  if (!(await S2.confirmInline(button, "Reset? Every open browser tab and earlier browser link stops working.", "Reset"))) return;
+  if (!(await S2.confirmDanger({ title: "Reset browser links?", detail: "Every open browser tab and earlier browser link stops working; open a new link afterwards.", confirmLabel: "Reset" }))) return;
   try { await S2.callTool("browser_reset_links", {}); S2.toast("Browser links reset: get new links from Claude", "ok"); }
   catch (err) { S2.toast(cleanError(err), "err"); }
 }
@@ -522,7 +522,7 @@ async function testSaved(name) {
   st.busy = null; render();
 }
 async function remove(c, button) {
-  if (!(await S2.confirmInline(button, `Delete ${c.name} and its saved password?`, "Delete"))) return;
+  if (!(await S2.confirmDanger({ title: `Delete ${c.name}?`, detail: "The connection and its saved password (in the OS credential store) are removed from this PC.", confirmLabel: "Delete" }))) return;
   try { st.data = await S2.callTool("connection_delete", { name: c.name }); delete st.results[c.name]; S2.toast(`Deleted ${c.name}`, "ok"); }
   catch (err) { S2.toast(cleanError(err), "err"); }
   render();

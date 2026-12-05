@@ -204,6 +204,12 @@ function render() {
       h("span", { class: "s2-spacer" }),
       h("button", { class: "s2-btn", disabled: state.loading, onclick: () => refresh(true) }, state.loading ? h("span", { class: "s2-spinner" }) : null, "Refresh"),
       h("button", { class: "s2-btn", title: "The variables shown, with every node's value", onclick: () => S2.download(`singlestore-config-${d.version}.csv`, csv(), "text/csv") }, "Export CSV"),
+      S2.askClaudeButton({ title: "Ask Claude about the variables shown (changed ones first; advice only, nothing is SET)",
+        onclick: () => S2.askAboutTable(`the engine variables of a SingleStore ${d.version} cluster (Config view, read-only; changed from default first)`, () => {
+          const shown = [...filtered()].sort((a, b) => (b.status === "changed") - (a.status === "changed") || (b.differs ? 1 : 0) - (a.differs ? 1 : 0));
+          return { columns: ["name", "value", "default", "status", "differs_between_nodes", "category"],
+            rows: shown.map((v) => ({ name: v.name, value: v.differs ? "(differs)" : valueText(v), default: v.default, status: v.status, differs_between_nodes: v.differs ? "yes" : "no", category: v.category })) };
+        }, "Which of these settings matter for performance or stability, and are any of the changed ones risky? Advice only.") }),
       S2.openInBrowserButton("cluster_config", () => ({ search: state.search || null, changed_only: state.changed || null })),
       S2.fullscreenButton()),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "8px" } }, `Refresh failed: ${state.error.message}`) : null,

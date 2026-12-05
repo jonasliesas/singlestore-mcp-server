@@ -7,7 +7,7 @@
 <!--S2:HEAD-->
 <style>
   body { padding: 0; }
-  .ws { display: grid; grid-template-columns: 58px minmax(0, 1fr); height: 760px; background: var(--s2-bg); }
+  .ws { position: relative; display: grid; grid-template-columns: 58px minmax(0, 1fr); height: 760px; background: var(--s2-bg); }
   html[data-display-mode="fullscreen"] .ws { height: calc(100vh / var(--s2-zoom)); }
   .ws-rail { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0;
     background: var(--s2-bg-2); border-right: 1px solid var(--s2-border-2); overflow-y: auto; scrollbar-width: none; }
@@ -68,6 +68,26 @@
   .ws-net button { border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; padding: 0; }
   @keyframes ws-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .ws-net .spin { animation: none; } }
+  /* Command palette (Ctrl+K) */
+  .ws-pal-layer { position: absolute; inset: 0; z-index: 5; display: flex; justify-content: center; align-items: flex-start; padding-top: 70px;
+    background: color-mix(in srgb, #000 28%, transparent); }
+  .ws-pal-layer[hidden] { display: none; }
+  .ws-pal { width: min(640px, calc(100% - 32px)); max-height: calc(100% - 110px); display: flex; flex-direction: column; overflow: hidden;
+    background: var(--s2-bg); color: var(--s2-text); border: 1px solid var(--s2-border); border-radius: var(--s2-radius);
+    box-shadow: 0 12px 36px rgba(0,0,0,.28); font-family: var(--s2-font); }
+  .ws-pal input { border: 0; border-bottom: 1px solid var(--s2-border-2); padding: 11px 14px; font: inherit; font-size: 15px; outline: none;
+    background: transparent; color: var(--s2-text); }
+  .ws-pal-mode { padding: 4px 14px; font-size: var(--s2-fs-xs); background: var(--s2-info-bg); color: var(--s2-info); }
+  .ws-pal-list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; flex: 1; min-height: 0; }
+  .ws-pal-list li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: var(--s2-fs-sm, 13px); }
+  .ws-pal-list li[aria-selected="true"] { background: var(--s2-info-bg); }
+  .ws-pal-list .kind { flex: none; width: 74px; font-size: 11px; color: var(--s2-text-3); text-transform: uppercase; letter-spacing: .03em; }
+  .ws-pal-list .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-pal-list .label b { color: var(--s2-info); font-weight: 700; }
+  .ws-pal-list .detail { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--s2-text-3); }
+  .ws-pal-empty { padding: 14px; color: var(--s2-text-3); font-size: var(--s2-fs-xs); }
+  .ws-pal-foot { padding: 5px 12px; border-top: 1px solid var(--s2-border-2); font-size: 11px; color: var(--s2-text-3); display: flex; gap: 12px; flex-wrap: wrap; }
+  .ws-pal-foot kbd { font-family: var(--s2-mono); font-size: 10px; padding: 0 3px; border: 1px solid var(--s2-border); border-radius: 3px; }
   .ws-rail button.present[aria-pressed="true"] { background: var(--s2-warn-bg); color: var(--s2-warn); font-weight: var(--font-weight-semibold, 600); }
 </style>
 </head>
@@ -90,6 +110,7 @@ const svg = (paths) => {
   return s;
 };
 const ICONS = {
+  home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
   sql: '<polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="13.5" y1="5" x2="10.5" y2="19"/>',
   notebook: '<path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6z"/><line x1="6" y1="3" x2="6" y2="21"/><line x1="10" y1="8" x2="15" y2="8"/><line x1="10" y1="12" x2="15" y2="12"/>',
   schema: '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9.5" x2="9" y2="20"/>',
@@ -137,6 +158,7 @@ const splash = {
 };
 // Rail order follows this object's order (bottom: true goes to the bottom of the rail).
 const VIEWS = {
+  home: { label: "Home", title: "Home", uri: "ui://singlestore/home.html", tool: "workspace_home" },
   schema: { label: "Schema", title: "Schema Explorer", uri: "ui://singlestore/schema-explorer.html", tool: "schema_explorer" },
   sql: { label: "SQL", title: "SQL Editor", uri: "ui://singlestore/sql-editor.html", tool: "sql_editor" },
   notebook: { label: "Notebook", title: "Notebook", uri: "ui://singlestore/notebook.html", tool: "notebook" },
@@ -215,11 +237,12 @@ function buildShell() {
     rail.append(h("button", { class: "tool", title: "Full screen (Esc to exit)", "aria-label": "Full screen", onclick: () => S2.toggleFullscreen() }, svg(ICONS.fullscreen)));
   }
   mainEl.append(tabsEl, healthEl);
-  root.replaceChildren(h("div", { class: "ws" }, rail, mainEl));
+  root.replaceChildren(h("div", { class: "ws" }, rail, mainEl, pal.layer));
   startAlertBadge();
   startHealth();
   // Tab shortcuts while the focus is in the workspace itself (the SQL Editor forwards its own).
   window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === "k") { e.preventDefault(); togglePalette(); return; }
     const action = tabKeyAction(e);
     if (action && isSql(ws.current)) { e.preventDefault(); sqlTabKey(action); }
   }, true);
@@ -658,7 +681,12 @@ async function createFrame(view, handoff) {
     // statement's plan-cache entry (``plan``) when only the plan cache knows it.
     if (handoff?.search || handoff?.plan) f.pending.push({ ...handoff, type: "s2-set-sql" });
   } else if (view === "schema") {
-    f.args = ws.args.table ? { database: ws.args.database, table: ws.args.table } : ws.args.database ? { database: ws.args.database } : {};
+    // A table from the command palette or Home; else the table / database the Workspace was opened with.
+    const pick = handoff?.table ? handoff : ws.args;
+    f.args = pick.table ? { database: pick.database, table: pick.table } : pick.database ? { database: pick.database } : {};
+  } else if (view === "pipelines") {
+    // "Create pipeline…" (palette, Home) or "Edit" of one pipeline: the form opens once the list is there.
+    if (handoff?.create_pipeline || handoff?.edit_pipeline) f.pending.push({ ...handoff, type: "s2-set-sql" });
   }
   try {
     // Fetched with a tool call rather than resources/read: hosts may cache
@@ -719,10 +747,15 @@ async function openingResult(view) {
 
 // Messages from the views (JSON-RPC as to a host, plus "s2-*" hand-offs).
 window.addEventListener("message", async (ev) => {
+  // Ctrl+K pressed on the browser page around the Studio (browser_host.html).
+  if (ev.source === window.parent && ev.data?.type === "s2-palette") { togglePalette(); return; }
   const hit = frameFor(ev.source);
   if (!hit) return;
   const [view, f] = hit;
   const msg = ev.data;
+  if (msg?.type === "s2-palette") { togglePalette(); return; }
+  // Home's recent files: open the file in a (new) SQL tab.
+  if (msg?.type === "s2-open-view" && msg.open_file) { openView(msg.view, { type: "s2-open-file", path: msg.open_file }); return; }
   if (msg?.type === "s2-open-view") { openView(msg.view, msg); return; }
   if (msg?.type === "s2-connection-changed") { connectionChanged(msg.name); return; }
   // Another active SAS Viya connection (Connections, or a quick switch in the Schema Explorer / SQL Editor): tell the other views.
@@ -814,6 +847,185 @@ function pushContext() {
     for (const [view, text] of Object.entries(ws.contexts)) if (text) parts.push(`[${label(view)}]\n${text}`);
     S2.updateModelContext(parts.join("\n\n"));
   }, 250);
+}
+
+// ---------------------------------------------------------------- command palette (Ctrl+K)
+// One search over views, actions, SQL tabs, recent files, notebooks, saved connections and tables (the tables of every
+// user database: workspace_palette, one read kept a minute on the server). Keyboard only: type to filter (fuzzy:
+// the letters in order), Up / Down, Enter runs, Shift+Enter on a table opens its Query History, Escape closes.
+// A view with the focus forwards Ctrl+K here (shared.js: the frames are sandboxed, so their keys never reach this page).
+const pal = {
+  open: false, items: [], shown: [], sel: 0, data: null, dataAt: 0, loading: null, mode: null, back: null,
+  input: h("input", { type: "text", role: "combobox", "aria-expanded": "true", "aria-controls": "ws-pal-list", "aria-autocomplete": "list",
+    "aria-label": "Search views, tabs, files, tables and actions", placeholder: "Search views, tabs, files, tables and actions…", spellcheck: "false", autocomplete: "off" }),
+  list: h("ul", { class: "ws-pal-list", id: "ws-pal-list", role: "listbox", "aria-label": "Results" }),
+  modeEl: h("div", { class: "ws-pal-mode", hidden: true }),
+};
+pal.layer = h("div", { class: "ws-pal-layer", hidden: true, onpointerdown: (e) => { if (e.target === pal.layer) closePalette(); } },
+  h("div", { class: "ws-pal", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, pal.input, pal.modeEl, pal.list,
+    h("div", { class: "ws-pal-foot" }, h("span", {}, h("kbd", {}, "↑"), h("kbd", {}, "↓"), " move"), h("span", {}, h("kbd", {}, "Enter"), " open"),
+      h("span", {}, h("kbd", {}, "Shift"), "+", h("kbd", {}, "Enter"), " on a table: its Query History"), h("span", {}, h("kbd", {}, "Esc"), " close"))));
+pal.input.addEventListener("input", () => { pal.sel = 0; renderPalette(); });
+pal.input.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); movePalette(e.key === "ArrowDown" ? 1 : -1); }
+  else if (e.key === "PageDown" || e.key === "PageUp") { e.preventDefault(); movePalette(e.key === "PageDown" ? 8 : -8); }
+  else if (e.key === "Enter") { e.preventDefault(); runPalette(pal.shown[pal.sel], e.shiftKey); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (pal.mode) setPaletteMode(null); else closePalette(); }
+  else if (e.key === "Backspace" && !pal.input.value && pal.mode) { e.preventDefault(); setPaletteMode(null); }
+  else if (e.key === "Tab") e.preventDefault();  // the focus stays in the palette
+});
+
+function togglePalette() { if (pal.open) closePalette(); else openPalette(); }
+function openPalette() {
+  if (!railButtons.sql) return;  // the shell isn't built yet
+  pal.open = true;
+  pal.back = ws.current;
+  pal.mode = null;
+  pal.input.value = "";
+  pal.sel = 0;
+  pal.layer.hidden = false;
+  renderPalette();
+  pal.input.focus();
+  loadPaletteData();
+}
+function closePalette({ refocus = true } = {}) {
+  if (!pal.open) return;
+  pal.open = false;
+  pal.layer.hidden = true;
+  // Back to the view that had the focus (its own field keeps its place).
+  if (refocus) { const f = ws.frames[ws.current]; try { f?.iframe?.focus(); f?.iframe?.contentWindow?.focus(); } catch { /* sandboxed */ } }
+}
+async function loadPaletteData(force = false) {
+  if (!force && pal.data && Date.now() - pal.dataAt < 60000) return;
+  pal.loading ??= S2.callTool("workspace_palette", force ? { refresh: true } : {})
+    .then((d) => { pal.data = d; pal.dataAt = Date.now(); })
+    .catch((e) => { pal.data = { tables: [], recent_files: [], notebooks: [], connections: [], tables_error: errText(e) }; })
+    .finally(() => { pal.loading = null; if (pal.open) renderPalette(); });
+}
+function setPaletteMode(mode) {
+  pal.mode = mode;
+  pal.input.value = "";
+  pal.sel = 0;
+  pal.modeEl.hidden = !mode;
+  pal.modeEl.textContent = mode === "history" ? "Open Query History for… (pick a table; Backspace goes back)" : "";
+  renderPalette();
+}
+
+// Fuzzy match: every query letter in order; contiguous runs, word starts and an early start score higher.
+// Returns null (no match) or {score, marks: [indices]}.
+function fuzzy(text, q) {
+  if (!q) return { score: 0, marks: [] };
+  const t = text.toLowerCase(), marks = [];
+  let score = 0, ti = 0, prev = -2;
+  for (const ch of q) {
+    const i = t.indexOf(ch, ti);
+    if (i < 0) return null;
+    const wordStart = i === 0 || /[\s._\-/\\:·]/.test(t[i - 1]);
+    score += (i === prev + 1 ? 6 : 1) + (wordStart ? 4 : 0);
+    marks.push(i);
+    prev = i; ti = i + 1;
+  }
+  const at = t.indexOf(q);
+  if (at >= 0) score += 12 + (at === 0 ? 8 : 0);
+  return { score: score - marks[0] * 0.05 - t.length * 0.01, marks };
+}
+
+function paletteItems() {
+  const items = [];
+  const add = (kind, label, run, extra = {}) => items.push({ kind, label, run, ...extra });
+  if (pal.mode === "history") {
+    for (const t of pal.data?.tables ?? []) add("Table", `${t.database}.${t.table}`, () => openHistoryFor(t), { detail: "Query History" });
+    return items;
+  }
+  add("Action", "New SQL tab", () => openView("sql:new"), { detail: "Ctrl+Alt+N" });
+  add("Action", "New notebook", () => openView("notebook:new"));
+  add("Action", "Open Query History for…", () => setPaletteMode("history"), { keep: true, detail: "pick a table" });
+  add("Action", "Create pipeline…", () => openView("pipelines", { create_pipeline: true }));
+  add("Action", "Refresh the current view", () => refreshView(ws.current), { detail: viewDef(ws.current)?.title });
+  add("Action", ws.presenter ? "Presenter mode: off" : "Presenter mode: on", () => setPresenter(!ws.presenter));
+  for (const [key, v] of Object.entries(VIEWS)) add("View", v.title, () => openView(key === "notebook" ? (ws.lastNotebook ?? "notebook") : key));
+  for (const t of ws.sqlTabs) add("SQL tab", sqlLabel(t), () => openView(sqlKey(t.id)), { detail: [t.dirty ? "unsaved" : null, t.database].filter(Boolean).join(" · ") });
+  for (const f of pal.data?.recent_files ?? []) add("File", f.name, () => openPaletteFile(f.path), { detail: f.location ? `SAS ${f.location}` : "recent" });
+  for (const n of pal.data?.notebooks ?? []) add("Notebook", n.name, () => openView("notebook:new", { name: n.name }));
+  for (const c of pal.data?.connections ?? []) {
+    add("Connection", c.name, c.active ? () => openView("connections") : () => switchConnection(c.name), { detail: c.active ? "active" : "switch to it" });
+  }
+  for (const t of pal.data?.tables ?? []) {
+    add("Table", `${t.database}.${t.table}`, () => openView("schema", { database: t.database, table: t.table }),
+      { detail: t.view ? "view" : "", table: t });
+  }
+  return items;
+}
+function renderPalette() {
+  const q = pal.input.value.trim().toLowerCase().replace(/\s+/g, " ");
+  const scored = [];
+  for (const it of paletteItems()) {
+    const m = fuzzy(`${it.label}`, q) ?? (q ? fuzzy(`${it.kind} ${it.label}`, q) : null);
+    // Without a query, tables (there may be thousands) wait until something is typed.
+    if (m && (q || it.kind !== "Table" || pal.mode)) scored.push({ it, m, labelOnly: Boolean(fuzzy(it.label, q)) });
+  }
+  if (q) scored.sort((a, b) => b.m.score - a.m.score);
+  pal.shown = scored.slice(0, 60).map((s) => ({ ...s.it, marks: s.labelOnly ? s.m.marks : [] }));
+  if (pal.sel >= pal.shown.length) pal.sel = Math.max(0, pal.shown.length - 1);
+  const mark = (label, marks) => {
+    if (!marks.length) return label;
+    const set = new Set(marks);
+    return [...label].map((ch, i) => (set.has(i) ? h("b", {}, ch) : ch));
+  };
+  pal.list.replaceChildren(...pal.shown.map((it, i) => h("li", { id: `ws-pal-${i}`, role: "option", "aria-selected": String(i === pal.sel),
+    onpointerdown: (e) => e.preventDefault(), onclick: (e) => runPalette(it, e.shiftKey), onpointermove: () => { if (pal.sel !== i) { pal.sel = i; markPalette(); } } },
+    h("span", { class: "kind" }, it.kind), h("span", { class: "label", title: it.label }, mark(it.label, it.marks ?? [])),
+    it.detail ? h("span", { class: "detail" }, it.detail) : null)));
+  if (!pal.shown.length) {
+    pal.list.append(h("li", { class: "ws-pal-empty", role: "presentation" },
+      pal.loading ? "Loading tables…" : pal.data?.tables_error ? `No match. (Tables couldn't be read: ${pal.data.tables_error})` : "No match."));
+  }
+  markPalette();
+}
+function markPalette() {
+  for (const [i, li] of [...pal.list.children].entries()) li.setAttribute("aria-selected", String(i === pal.sel));
+  pal.input.setAttribute("aria-activedescendant", pal.shown.length ? `ws-pal-${pal.sel}` : "");
+  pal.list.children[pal.sel]?.scrollIntoView?.({ block: "nearest" });
+}
+function movePalette(step) {
+  if (!pal.shown.length) return;
+  pal.sel = Math.max(0, Math.min(pal.shown.length - 1, pal.sel + step));
+  markPalette();
+}
+function runPalette(it, alt = false) {
+  if (!it) return;
+  if (alt && it.table) { closePalette({ refocus: false }); openHistoryFor(it.table); return; }
+  if (!it.keep) closePalette({ refocus: false });
+  it.run();
+}
+function openHistoryFor(t) {
+  closePalette({ refocus: false });
+  openView("history", { search: t.table, database: t.database });
+}
+function openPaletteFile(path) {
+  // The tab that has it, else a new tab (the current one keeps its text).
+  const norm = (p) => String(p).replace(/\//g, "\\").toLowerCase();
+  const hit = ws.sqlTabs.find((t) => t.path && norm(t.path) === norm(path));
+  if (hit) openView(sqlKey(hit.id));
+  else newSqlTab({ type: "s2-open-file", path });
+}
+async function switchConnection(name) {
+  try {
+    const r = await S2.callTool("connection_activate", { name });
+    S2.toast(r.test?.ok ? `Connected to ${name}` : `Switched to ${name}, but the test failed`, r.test?.ok ? "ok" : "err");
+  } catch (e) { S2.toast(`Couldn't switch to ${name}: ${errText(e)}`, "err"); return; }
+  pal.data = null;  // another cluster's tables
+  if (ws.frames.connections) dropFrame("connections");
+  connectionChanged(name);
+}
+// Reload a view's page (its data is read again). SQL tabs and notebooks keep their work, so they are asked to
+// reload their data instead of being rebuilt.
+function refreshView(key) {
+  if (!key) return;
+  if (isSql(key) || isNotebook(key)) { deliver(key, { type: "s2-reconnected", service: "singlestore" }); S2.toast("Asked the view to reload its data"); return; }
+  if (!ws.frames[key]) return;
+  dropFrame(key);
+  openView(key);
 }
 
 // ---------------------------------------------------------------- host wiring

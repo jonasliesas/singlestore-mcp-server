@@ -291,6 +291,23 @@ async function loadPreview(db, table, force = false) {
   if (state.sel?.db === db && state.sel?.table === table) renderRight();
 }
 
+// Who uses the table (the "Who uses it" tab, on demand): users, sources, statements, from the query history store
+// and the plan cache (schema_explorer_table_usage, read-only, one round trip to the cluster).
+state.usage = new Map();
+async function loadUsage(db, table, force = false) {
+  const k = key(db, table);
+  const cur = state.usage.get(k);
+  if (cur && !force && cur.status !== "error") return;
+  state.usage.set(k, { status: "loading" });
+  renderRight();
+  try {
+    state.usage.set(k, { status: "ok", data: await call("schema_explorer_table_usage", { database: db, table }) });
+  } catch (e) {
+    state.usage.set(k, { status: "error", error: e });
+  }
+  if (state.sel?.db === db && state.sel?.table === table) renderRight();
+}
+
 // Skew is computed on demand only (the Distribution tab, or "Check skew" on a database), never on a tree click.
 async function loadSkew(db, table, force = false) {
   const map = table ? state.skew : state.dbSkew;
@@ -334,6 +351,7 @@ function selectTable(db, table) {
   state.banner = null;
   if (state.tab === "preview") loadPreview(db, table);
   if (state.tab === "skew") loadSkew(db, table);  // only while the Distribution tab is the open one
+  if (state.tab === "usage") loadUsage(db, table);
   renderTree();
   renderRight();
   const d = state.details.get(key(db, table));
@@ -1277,7 +1295,10 @@ function renderDbOverview(db) {
     onRowClick: (r) => selectTable(db, r.Name),
     render: { Rows: (v) => rowsText(v), Size: (v) => v == null ? "–" : fmt.bytes(v), Created: (v) => fmt.dateTime(v) },
   });
-  return [head, an, stats, h("div", { class: "s2-small s2-faint", style: { marginBottom: "6px" } }, "Click a row to open the table."), table];
+  return [head, an, stats, h("div", { class: "row", style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" } },
+    h("span", { class: "s2-small s2-faint" }, "Click a row to open the table."), h("span", { class: "s2-spacer", style: { flex: "1" } }),
+    S2.tableActions({ name: `${db}-tables`, what: `the tables of the SingleStore database ${db}`, get: () => ({ columns: ["Name", "Kind", "Rows", "Size", "Created"], rows }),
+      question: "Summarise this database: the biggest tables, their storage kinds, and anything worth tidying up." })), table];
 }
 
 function stat(k, v, title) {
@@ -1290,6 +1311,53 @@ function keyLine(label, k, emptyNote) {
   return h("div", { class: "se-key" }, h("span", { class: "k" }, label),
     cols ? h("code", {}, `(${cols})`) : h("code", {}, "()"),
     h("span", { class: "note" }, !cols ? emptyNote : k.implicit ? "from PRIMARY KEY" : (k.using ?? "")));
+}
+
+const SOURCE_TITLE = {
+  "SAS CAS": "CAS loading or reading the table through SpeedyStore (binary serialization / segment parallelism)",
+  "SAS in-database": "SAS in-database processing: SAS work tables, PROC SQL pushdown and the SAS Embedded Process",
+  "Studio": "This Studio's workloads (replays)",
+  "Other": "Everything else: the SQL Editor, other tools and applications",
+};
+function usageRows(d) {
+  return { columns: ["Statement", "Source", "Executions", "Traced runs", "Total ms", "Users", "Last"],
+    rows: d.statements.map((s) => ({ Statement: s.text, Source: s.source, Executions: s.execs, "Traced runs": s.runs, "Total ms": s.ms,
+      Users: s.users.join(", "), Last: s.last })) };
+}
+function usageBody(db, table) {
+  const u = state.usage.get(key(db, table));
+  if (!u || u.status === "loading") return h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading the query history and the plan cache…");
+  if (u.status === "error") return S2.errorBox(u.error);
+  const d = u.data;
+  if (!d.traced_runs && !d.plan_execs) {
+    return placeholder("No recorded use", `Nothing in the last ${d.days} days: no traced run in the query history store and no plan in the plan cache names ${db}.${table}. `
+      + "Short queries are only traced above the trace threshold; the plan cache forgets plans that weren't run for a while.");
+  }
+  const sources = d.sources.map((s) => h("div", { class: "se-stat", title: SOURCE_TITLE[s.source] ?? s.source },
+    h("div", { class: "k" }, s.source),
+    h("div", { class: "v" }, fmt.number(s.execs || s.runs)),
+    h("div", { class: "s2-faint s2-small" }, `${s.execs ? "executions" : "traced runs"}${s.users ? ` · ${s.users} user${s.users === 1 ? "" : "s"}` : ""} · ${s.last ? fmt.relTime(s.last) : "–"}`)));
+  const users = d.users.length ? S2.dataTable(["User", "Traced runs", "Failed", "Total time", "Sources", "Last"], d.users.map((x) => ({
+    User: x.user, "Traced runs": x.runs, Failed: x.failed, "Total time": x.ms, Sources: Object.entries(x.sources).map(([k, n]) => `${k} ${n}`).join(", "), Last: x.last })), {
+    maxHeight: "200px", render: { "Total time": (v) => fmt.duration(v / 1000), Last: (v) => (v ? fmt.relTime(v) : "–") } })
+    : h("div", { class: "s2-small s2-faint" }, "No traced runs name it (the plan cache has no user names).");
+  const stmts = S2.dataTable(["Statement", "Source", "Executions", "Traced runs", "Last"], d.statements.map((s) => ({
+    Statement: s.text, Source: s.source, Executions: s.execs, "Traced runs": s.runs, Last: s.last, _users: s.users })), {
+    maxHeight: "260px",
+    onRowClick: (r) => { if (S2.embedded()) S2.openView("history", { search: r.Statement.slice(0, 80) }); },
+    render: { Statement: (v, r) => h("span", { class: "s2-mono", title: `${v}\nUsers: ${r._users.join(", ") || "unknown"}` }, v.length > 140 ? v.slice(0, 140) + "…" : v),
+      Last: (v) => (v ? fmt.relTime(v) : "–") } });
+  return [
+    h("div", { class: "s2-small s2-muted", style: { marginBottom: "6px" } },
+      `Last ${d.days} days · ${fmt.number(d.traced_runs)} traced run(s) in the query history store, ${fmt.number(d.plan_execs)} execution(s) of ${d.plans} plan(s) in the plan cache`,
+      d.last ? ` · last used ${fmt.relTime(d.last)}` : "", d.runs_capped ? " · (only the newest 20,000 stored runs were read)" : "",
+      d.sync_error ? h("span", { class: "s2-badge warn", style: { marginLeft: "6px" }, title: d.sync_error }, "history sync failed: stored runs only") : null),
+    h("div", { class: "se-stats" }, sources),
+    h("h3", { class: "s2-small", style: { margin: "8px 0 4px" } }, `Users (${d.user_count})`), users,
+    h("h3", { class: "s2-small", style: { margin: "10px 0 4px" } }, `Top statements (${Math.min(d.statements.length, d.statement_count)} of ${d.statement_count})`,
+      S2.embedded() ? h("span", { class: "s2-faint", style: { fontWeight: "normal" } }, " · click one to find it in Query History") : null),
+    stmts,
+  ];
 }
 
 function renderTableDetail(db, table) {
@@ -1344,18 +1412,30 @@ function renderTableDetail(db, table) {
   const pkSet = new Set(keys?.primary?.columns ?? []);
 
   const tabs = [["columns", `Columns (${columns.length})`], ["preview", "Preview"], ["ddl", isTable ? "DDL" : "Definition"],
-    ...(isTable ? [["skew", "Distribution"]] : [])];
+    ...(isTable ? [["skew", "Distribution"]] : []), ["usage", "Who uses it"]];
   if (state.tab === "skew" && !isTable) state.tab = "columns";
+  const colRows = () => ({ columns: ["#", "Name", "Type", "Null", "Key", "Default", "Extra", "Comment"],
+    rows: columns.map((c) => ({ "#": c.position, Name: c.name, Type: c.type, Null: c.nullable ? "YES" : "NO", Key: c.key, Default: c.default, Extra: c.extra, Comment: c.comment })) });
+  const pv = state.previews.get(key(db, table));
+  const us = state.usage.get(key(db, table));
   const tabBar = h("div", { class: "se-tabs", role: "tablist" },
     tabs.map(([id, label]) => h("button", {
       class: `se-tab${state.tab === id ? " on" : ""}`, role: "tab", "aria-selected": String(state.tab === id),
-      title: id === "skew" ? "Rows and data per partition and leaf, skew and the shard key (read on demand)" : null,
-      onclick: () => { state.tab = id; if (id === "preview") loadPreview(db, table); if (id === "skew") loadSkew(db, table); renderRight(); },
+      title: id === "skew" ? "Rows and data per partition and leaf, skew and the shard key (read on demand)"
+        : id === "usage" ? "Who uses this table, from where (SAS CAS, SAS in-database, Studio, other), how often and when last, and the statements that touch it (query history store + plan cache, read-only)" : null,
+      onclick: () => { state.tab = id; if (id === "preview") loadPreview(db, table); if (id === "skew") loadSkew(db, table); if (id === "usage") loadUsage(db, table); renderRight(); },
     }, label)),
     h("div", { class: "se-tabbar-extra" },
       state.tab === "ddl" && ddl ? h("button", { class: "s2-btn", onclick: () => S2.download(`${db}.${table}.sql`, ddl + ";\n", "application/sql") }, "Download .sql") : null,
+      state.tab === "columns" && columns.length ? S2.tableActions({ name: `${db}.${table}-columns`, what: `the columns of the SingleStore ${isTable ? "table" : "view"} ${db}.${table}`,
+        get: colRows, question: "Explain what these columns hold, and point out type or key choices worth changing." }) : null,
+      state.tab === "preview" && pv?.status === "ok" && pv.data.rows.length ? S2.tableActions({ name: `${db}.${table}-preview`, what: `the first rows of ${db}.${table}`,
+        get: () => ({ columns: pv.data.columns, rows: pv.data.rows }), question: "Describe what this data looks like and point out anything odd (nulls, outliers, formats)." }) : null,
+      state.tab === "usage" && us?.status === "ok" ? S2.tableActions({ name: `${db}.${table}-usage`, what: `who uses ${db}.${table} (top statements touching it)`,
+        get: () => usageRows(us.data), question: "Summarise who uses this table and how, and suggest what to look at (slow or frequent statements, keys)." }) : null,
       state.tab === "preview" ? h("button", { class: "s2-btn", onclick: () => loadPreview(db, table, true) }, "Reload") : null,
-      state.tab === "skew" ? h("button", { class: "s2-btn", onclick: () => loadSkew(db, table, true) }, "Recheck") : null));
+      state.tab === "skew" ? h("button", { class: "s2-btn", onclick: () => loadSkew(db, table, true) }, "Recheck") : null,
+      state.tab === "usage" ? h("button", { class: "s2-btn", onclick: () => loadUsage(db, table, true) }, "Reload") : null));
 
   let body;
   if (state.tab === "columns") {
@@ -1378,6 +1458,8 @@ function renderTableDetail(db, table) {
     }) : placeholder("No columns visible");
   } else if (state.tab === "skew") {
     body = skewBody(db, table);
+  } else if (state.tab === "usage") {
+    body = usageBody(db, table);
   } else if (state.tab === "preview") {
     const p = state.previews.get(key(db, table));
     if (!p || p.status === "loading") body = h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Fetching first 50 rows…");
@@ -1499,6 +1581,16 @@ async function cleanupDrop() {
   const sel = selection();
   if (!sel.ok.length) return;
   const includedViews = [...sel.views.values()].filter((v) => cu.views.has(key(v.database, v.name)));
+  if (!cu.dryRun) {
+    // The last step of a real drop: the shared danger dialog, with a typed confirmation.
+    const n = sel.ok.length + includedViews.length;
+    const ok = await S2.confirmDanger({
+      title: `Drop ${sel.ok.length} table${sel.ok.length === 1 ? "" : "s"}${includedViews.length ? ` and ${includedViews.length} view${includedViews.length === 1 ? "" : "s"}` : ""}?`,
+      detail: `This permanently drops ${fmt.bytes(sel.size)} of data. It can't be undone; every drop is logged to ~/.singlestore-mcp/cleanup-log.jsonl.`,
+      sql: [...includedViews.map((v) => `DROP VIEW IF EXISTS ${fq(v.database, v.name)};`), ...sel.ok.map((t) => `DROP TABLE IF EXISTS ${fq(t.database, t.name)};`)].join("\n"),
+      confirmLabel: "Drop", typed: n === 1 ? (sel.ok[0]?.name ?? includedViews[0]?.name) : `drop ${n}` });
+    if (!ok) return;
+  }
   cu.running = true;
   renderCleanup();
   try {
@@ -1757,6 +1849,17 @@ async function applyInitial(data) {
     S2.updateModelContext(`The user is browsing database ${state.sel.db} in the Schema Explorer.`);
   }
 }
+
+// A table picked in the Workspace's command palette (Ctrl+K) or on Home: select it (the database opens in the tree).
+window.addEventListener("s2:set-sql", (e) => {
+  const { database: db, table, tab } = e.detail ?? {};
+  if (!db || !table || !state.dbs) return;
+  if (state.source !== "s2") { state.source = "s2"; }
+  if (!state.expanded.has(db)) { state.expanded.add(db); loadTables(db); }
+  if (tab) state.tab = tab;
+  selectTable(db, table);
+  render();
+});
 
 S2.onDisplayModeChange = () => { if (state.dbs) render(); };
 await S2.connect({

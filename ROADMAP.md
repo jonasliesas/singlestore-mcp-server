@@ -243,14 +243,18 @@ review polish round on branch `claude/polish`).
   races, stale state after a connection change and reconnect handlers; SAS run capture in the SQL Editor's
   SingleStore tab. **Check on Zeus:** a CAS action's capture (SpeedyStore caslib), a full-text test, a traced
   workload + capture at once.
+- **Workspace round "ui-wide" 2026-12-05** (branch `claude/ui-wide`, not hand-tested yet): Home view (first in the
+  rail) and the Ctrl+K command palette (also from inside a view and in the browser); Schema Explorer "Who uses it" tab
+  (users, sources, top statements from the history store + plan cache); Create / Edit pipeline form in the Pipeline
+  Monitor (server-built SQL, credentials masked as ***, confirm, optional TEST … LIMIT 10, Start as its own step);
+  Export CSV + Ask Claude on the data tables (`S2.tableActions`); one danger confirmation (`S2.confirmDanger`). Left:
+  Query History and Alerts still use `S2.confirmInline` for their clears / stops (and lack `S2.tableActions` on some
+  tables); `history_store.mask_secrets` doesn't mask `account_key` / `aws_access_key_id` / `aws_secret_access_key`
+  (the form's statements carry the `/* s2-pipeline-form */` marker, so the store doesn't keep them).
 
 ## Backlog
-- From the 2026-12-05 review, not done yet: Ctrl+K command palette (with the Home view); "Who uses this table" in the Schema
-  Explorer; Create / Edit pipeline in the Pipelines view; Export CSV
-  and Ask Claude in every view; one danger-confirm style; `*_ask` tools are marked read-only but start a
-  Claude job (re-sent after a reconnect); five places call `s2.connect` directly (query_history 1086, compare,
-  workload, preconnect); SQLite WAL for the shared history / metrics files; offline tests for `housekeeping.py` and
-  `query_advisor`.
+- From the 2026-12-05 review, not done yet: Query History / Alerts onto `S2.confirmDanger` + `S2.tableActions`;
+  Export CSV / Ask Claude on the Cluster Monitor's smaller tabs (memory, disk, health, backups).
 - **History tools round (2026-12-05, branch `claude/history-tools`)**: compare two tests, saved-statement slowdown
   alert, alerts checked by the collector in the server version, live top statements during a capture, test captures
   with a SAS Viya user (CAS sessions list + audit, by time). **Check on Zeus:** a VA report opened by another user

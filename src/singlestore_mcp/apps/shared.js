@@ -523,6 +523,100 @@ S2.confirmInline = function (anchor, message, confirmLabel = "Confirm") {
   });
 };
 
+// One style for every destructive confirmation (drop, delete, kill, stop, clear): a modal dialog that says what will
+// happen, optionally the SQL that will run, and for the worst cases a typed confirmation (``typed``: the name to type).
+//   if (!(await S2.confirmDanger({ title: "Drop table x?", detail: "…", sql: "DROP TABLE x", confirmLabel: "Drop", typed: "x" }))) return;
+// Resolves true only on the confirm button (Enter in the typed field counts when it matches); Escape, Cancel or a
+// click outside resolve false. The focus starts on Cancel (on the field when a name must be typed), so a stray Enter
+// never confirms. window.confirm is blocked in the sandboxed frames, so every view uses this.
+S2.confirmDanger = function ({ title, detail = null, sql = null, confirmLabel = "Confirm", typed = null, note = null } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      close();
+      layer.remove();
+      resolve(answer);
+    };
+    const ok = S2.h("button", { class: "s2-btn danger s2-danger-ok", disabled: Boolean(typed), onclick: () => finish(true) }, confirmLabel);
+    const cancel = S2.h("button", { class: "s2-btn", onclick: () => finish(false) }, "Cancel");
+    const input = typed ? S2.h("input", { class: "s2-input s2-mono", spellcheck: "false", autocomplete: "off", "aria-label": `Type ${typed} to confirm`,
+      oninput: () => { ok.disabled = input.value.trim() !== String(typed); },
+      onkeydown: (e) => { if (e.key === "Enter" && !ok.disabled) { e.preventDefault(); finish(true); } } }) : null;
+    const panel = S2.h("div", { class: "s2-danger-dlg" },
+      S2.h("h2", { class: "s2-modal-title" }, S2.h("span", { class: "s2-danger-mark", "aria-hidden": "true" }, "!"), title),
+      detail ? S2.h("div", { class: "s2-danger-detail" }, detail) : null,
+      sql ? S2.h("pre", { class: "s2-pre s2-danger-sql", "aria-label": "SQL that will run" }, sql) : null,
+      note ? S2.h("div", { class: "s2-small s2-muted" }, note) : null,
+      typed ? S2.h("label", { class: "s2-danger-typed" }, S2.h("span", {}, "Type ", S2.h("strong", { class: "s2-mono" }, String(typed)), " to confirm:"), input) : null,
+      S2.h("div", { class: "s2-danger-btns" }, cancel, ok));
+    const layer = S2.h("div", { class: "s2-danger-layer", onpointerdown: (e) => { if (e.target === layer) finish(false); } }, panel);
+    document.body.append(layer);
+    const close = S2.modal(panel, { label: title, onClose: () => finish(false), focus: () => input ?? cancel });
+  });
+};
+
+// ---- CSV export and "Ask Claude" for a table of data
+// S2.toCsv(columns, rows): RFC 4180 text (CRLF, quotes doubled) with a BOM so Excel reads UTF-8; rows are objects
+// keyed by column (or arrays). S2.exportCsvButton(name, get) and S2.tableActions({...}) give every data table the
+// same two buttons: "Export CSV" (get() -> {columns, rows}; the file is <name>-<date time>.csv) and "Ask Claude"
+// (the question with the first rows as CSV goes to the chat).
+const csvField = (v) => {
+  if (v == null) return "";
+  const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+  return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+S2.toCsv = function (columns, rows) {
+  const lines = [columns.map(csvField).join(",")];
+  for (const r of rows) lines.push(columns.map((c, i) => csvField(Array.isArray(r) ? r[i] : r[c])).join(","));
+  return "﻿" + lines.join("\r\n") + "\r\n";
+};
+const fileStamp = () => new Date().toISOString().slice(0, 16).replace(/[T:]/g, "").replace(/-/g, "");
+S2.exportCsv = function (name, columns, rows) {
+  const safe = String(name || "export").replace(/[^\w.-]+/g, "_").slice(0, 80);
+  return S2.download(`${safe}-${fileStamp()}.csv`, S2.toCsv(columns, rows), "text/csv");
+};
+S2.exportCsvButton = function (name, get, { title, label = "Export CSV" } = {}) {
+  return S2.h("button", { class: "s2-btn s2-csv", title: title ?? "Save these rows as a CSV file",
+    onclick: () => {
+      const d = get();
+      if (!d?.rows?.length) { S2.toast("Nothing to export"); return; }
+      S2.exportCsv(typeof name === "function" ? name() : name, d.columns, d.rows);
+    } }, label);
+};
+// The first rows of a table as CSV for a chat question (at most ``maxRows`` rows / ``maxChars`` characters).
+S2.csvSample = function (columns, rows, { maxRows = 40, maxChars = 6000 } = {}) {
+  let text = S2.toCsv(columns, rows.slice(0, maxRows)).replace(/^﻿/, "");
+  if (text.length > maxChars) text = text.slice(0, maxChars) + "\n…";
+  const more = rows.length > maxRows ? ` (first ${maxRows} of ${rows.length} rows)` : "";
+  return { text, more };
+};
+// ``what``: what the table shows ("the Cluster Monitor's active queries"); ``question``: what to ask (default: explain
+// it and point out anything unusual); ``get``: () -> {columns, rows}.
+S2.askAboutTable = function (what, get, question = "Explain what it shows and point out anything unusual or worth acting on.") {
+  const d = get();
+  if (!d?.rows?.length) { S2.toast("No rows to ask about"); return; }
+  const { text, more } = S2.csvSample(d.columns, d.rows);
+  S2.sendPrompt(`In SAS SpeedyStore Studio I'm looking at ${what}${more}:\n\n\`\`\`csv\n${text.trim()}\n\`\`\`\n\n${question}`);
+};
+S2.tableActions = function ({ name, what, get, question, csvTitle, askTitle } = {}) {
+  return S2.h("span", { class: "s2-table-actions" },
+    S2.exportCsvButton(name, get, { title: csvTitle }),
+    S2.askClaudeButton({ title: askTitle ?? "Ask Claude about these rows (the question and the first rows go to the chat)",
+      onclick: () => S2.askAboutTable(what, get, question) }));
+};
+
+// ---- Command palette key (Ctrl+K / Cmd+K): a view in the Workspace sends it to the shell, which owns the palette.
+// The frames are sandboxed srcdoc iframes, so the key never reaches the shell's own listener while a view has focus.
+window.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== "k") return;
+  if (!S2.embedded()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  window.parent.postMessage({ type: "s2-palette" }, "*");
+}, true);
+
 // Status words in sentence case for badges ("BASE TABLE" -> "Base table", "OPEN" -> "Open"); mixed-case text stays.
 S2.sentence = (text) => { const t = String(text ?? ""); return /^[A-Z][A-Z0-9 _-]*$/.test(t) ? t[0] + t.slice(1).toLowerCase().replace(/_/g, " ") : t; };
 

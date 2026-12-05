@@ -158,6 +158,7 @@ and mark at the top of the rail, the browser tab's title). A slim rail on the le
 
 | View | What it's for |
 |---|---|
+| **Home** | Start page: recent SQL tabs and files, notebooks, workloads, saved statements; the cluster at a glance (nodes, pipelines, alerts, connection); shortcuts |
 | **SQL** | [SQL Editor](#sql-editor): write and run SQL, with autocomplete and Claude |
 | **Notebook** | [Notebook](#notebook): SQL and Python cells on a Jupyter kernel |
 | **Schema** | [Schema Explorer](#schema-explorer-pipeline-monitor-cluster-monitor-query-grid): databases, tables, columns, keys |
@@ -170,7 +171,7 @@ and mark at the top of the rail, the browser tab's title). A slim rail on the le
 - Ask Claude ("open the SingleStore workspace"), or use `/singlestore-workspace`
   (optionally with a database and view, e.g. `/singlestore-workspace SASDP notebook`).
 - The tool behind it is `sql_editor(database?, sql?, view?, table?, new_tab?)`;
-  `view` is `sql`, `notebook`, `schema`, `pipelines`, `cluster`, `history`, `security`, `config`, `alerts`,
+  `view` is `sql` (the default), `home`, `notebook`, `schema`, `pipelines`, `cluster`, `history`, `security`, `config`, `alerts`,
   `workload` or `connections`. `sql` goes
   into the SQL Editor's active tab, or a new tab with `new_tab=true`.
 - Outside Claude: in your browser or as a desktop app, see
@@ -178,6 +179,13 @@ and mark at the top of the rail, the browser tab's title). A slim rail on the le
 
 **Working with it**
 
+- **Ctrl+K** (Cmd+K) opens the command palette from anywhere in the Workspace, also inside a view and in the
+  browser: type to filter views, SQL tabs, recent files, notebooks, saved connections, tables and actions (New SQL
+  tab, New notebook, Create pipeline…, Refresh, Open Query History for…). ↑/↓ and Enter pick, Esc closes;
+  Shift+Enter on a table opens its Query History.
+- Tables of data have **Export CSV** and **Ask Claude** (the question with the first rows goes to the chat).
+- Destructive actions (drop, delete, stop, clear) ask in one dialog that names what happens, shows the SQL
+  where there is some and, for drops / deletes of named objects, asks you to type the name.
 - Each view loads the first time you open it and keeps its state when you
   switch; hidden views pause their auto-refresh.
 - Views hand work to each other, e.g. **Query in grid** in the Schema view
@@ -1102,8 +1110,8 @@ the exact `jwks_endpoint`, `jwks_username_field` and user the cluster needs.
 
 | App (tool) | What it shows and does |
 |---|---|
-| **Schema Explorer** `schema_explorer(database?, table?)` | Databases (with a bottomless / local icon) → tables with row counts and sizes; per table the columns, DDL (shard / sort keys), a row preview and its **Distribution** (data skew over partitions and leaves); **Check skew** for a whole database. **Ask Claude**, **Query in grid**, **Analyze…** (refresh statistics, with confirmation) and **Load file into table…** (see [Load a file into a table](#load-a-file-into-a-table)). |
-| **Pipeline Monitor** `pipeline_monitor(database?)` | Every pipeline's state, source → table, progress (files loaded / Kafka lag), latest batches and errors. Start / Stop (with confirmation), Test, error details, **Ask Claude**, auto-refresh. |
+| **Schema Explorer** `schema_explorer(database?, table?)` | Databases (with a bottomless / local icon) → tables with row counts and sizes; per table the columns, DDL (shard / sort keys), a row preview, its **Distribution** (data skew over partitions and leaves) and **Who uses it** (last 30 days: users, source - SAS CAS, SAS in-database, Studio workloads, other - runs, last use and the top statements, from the traced runs in the history store plus the live plan cache; a statement opens Query History); **Check skew** for a whole database. **Ask Claude**, **Query in grid**, **Analyze…** (refresh statistics, with confirmation) and **Load file into table…** (see [Load a file into a table](#load-a-file-into-a-table)). |
+| **Pipeline Monitor** `pipeline_monitor(database?)` | Every pipeline's state, source → table, progress (files loaded / Kafka lag), latest batches and errors. Start / Stop (with confirmation), Test, error details, **Ask Claude**, auto-refresh. **Create pipeline…** / **Edit…**: a form for S3, Kafka, a folder, Azure, GCS or a link (target table, CSV / JSON / Avro / Parquet with their options, error handling, batch settings); the server builds the SQL and previews it with credentials as ***, **Create…** asks once more, and the pipeline is created stopped (optionally TEST … LIMIT 10 right after: a failed test lands in the pipeline's error history); Start is its own button. Edit runs one ALTER PIPELINE per changed setting (batch interval, partitions, retries, offsets, resource pool, stop on error, CONFIG / CREDENTIALS, CSV fields / lines). Typed credentials are never saved, logged or shown back. |
 | **Cluster Monitor** `cluster_monitor(tab?)` | Tabs **Overview** (per node SingleStore CPU against its core limit, memory and disk, beside a 15-minute CPU chart), **Health** (node and partition state, cluster events, license, problems explained), **Queries** (running now, finished queries for a minute after, plus every statement that ran in the last 5 min), **Memory** (per node by use, its trend, the tables and statements using it, resource pools, advice), **Disk**, **Bottomless**, **IO**, **History** (CPU, memory, disk, queue and connections over 1 h / 24 h / 7 d) and **Backups**. Refreshes every 5 s. |
 | **Security** `security(tab?)` | Users with risk flags, effective privileges with the reason for each, "who can access …", resource pools and the workload manager queue, audit log settings. Changes (users, grants, roles, groups, pools) only in the view, each previewed and confirmed, or written to a SQL script for a DBA. See [Security](#security). |
 | **Config** `cluster_config(search?, changed_only?)` | Every engine variable per node, with the documented default; filter on changed from default / differs between nodes. See [Config](#config). |

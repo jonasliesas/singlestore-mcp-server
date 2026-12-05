@@ -231,6 +231,25 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--s2-r
 /* A modal dialog (S2.modal): the backdrop is a big box-shadow, so the page behind stays as it is. */
 .s2-modal-title { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: var(--font-text-md-size, 14px); font-weight: var(--font-weight-semibold, 600); }
 
+/* S2.confirmDanger: one style for every destructive confirmation (drop, delete, kill, stop, clear). */
+.s2-danger-layer { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 16px;
+  background: color-mix(in srgb, #000 35%, transparent); }
+.s2-danger-dlg { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto; box-sizing: border-box;
+  padding: 14px 16px; border-radius: var(--s2-radius); background: var(--s2-bg); color: var(--s2-text);
+  border: 1px solid var(--s2-border); border-top: 3px solid var(--s2-danger); box-shadow: var(--shadow-md, 0 8px 28px rgba(0,0,0,.28));
+  display: flex; flex-direction: column; gap: 10px; font-size: var(--s2-fs-sm, 13px); }
+.s2-danger-dlg:focus { outline: none; }
+.s2-danger-dlg .s2-modal-title { margin: 0; }
+.s2-danger-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; flex: none;
+  background: var(--s2-danger); color: #fff; font-size: 13px; font-weight: 700; }
+.s2-danger-detail { color: var(--s2-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.s2-danger-sql { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--s2-fs-xs); }
+.s2-danger-typed { display: flex; flex-direction: column; gap: 4px; font-size: var(--s2-fs-xs); }
+.s2-danger-btns { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* S2.tableActions: Export CSV + Ask Claude next to a table of data. */
+.s2-table-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
 /* Presenter mode (S2.presenter): bigger text for projectors; masked form fields are blurred until focused. */
 /* The outermost Studio page zooms (the Workspace, or a view opened on its own); views inside the Workspace
    get the zoom through their frame. CSS zoom also scales vh, so full-height layouts use calc(100vh / var(--s2-zoom)). */

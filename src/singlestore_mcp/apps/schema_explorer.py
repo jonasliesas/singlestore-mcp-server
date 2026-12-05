@@ -517,6 +517,148 @@ def schema_explorer_preview(database: str, table: str, limit: int = PREVIEW_ROWS
 
 
 # --------------------------------------------------------------------------
+# Who uses this table: users, where from (SAS CAS / SAS in-database / SAS EP / the Studio's workloads / other),
+# how often and when last, and the statements that touch it. Read-only; one round trip to the cluster (the plan
+# cache's entries naming the table, plus the query history store's sync, in parallel); the rest is the Studio's own
+# query history store (history_store: traced runs with user and origin, kept for weeks).
+# --------------------------------------------------------------------------
+
+USAGE_DAYS = 30
+_USAGE_RUNS_LIMIT = 20_000
+_USAGE_TOP = 15
+_PLAN_TEXT_CHARS = 2000
+_MARKER = "/* s2-schema-usage */"
+
+
+def _source_of(origin: str | None) -> str:
+    """The origin label of a statement (history_store.origin) as one of the usage sources."""
+    if not origin:
+        return "Other"
+    if origin == "SAS CAS":
+        return "SAS CAS"
+    if origin in ("SAS in-database", "SAS EP"):
+        return "SAS in-database"
+    if origin.startswith("Workload:"):
+        return "Studio"
+    return "Other"
+
+
+def _names_table(names: list[str], run_db: str | None, database: str, table: str) -> bool:
+    for n in names or []:
+        dbname, _, name = n.rpartition(".")
+        if name != table:
+            continue
+        if (dbname or run_db or "").lower() == database.lower():
+            return True
+    return False
+
+
+def _plans_naming(database: str, table: str) -> list[dict[str, Any]]:
+    """Live plan-cache entries whose text names the table (aggregators only, no profiles)."""
+    from .. import history_store
+
+    like = "%" + table.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    rows = db.execute(
+        f"{_MARKER} SELECT p.DATABASE_NAME, LEFT(p.QUERY_TEXT, {_PLAN_TEXT_CHARS}) AS q, p.COMMITS, p.ROLLBACKS,"
+        " p.EXECUTION_TIME, p.AVERAGE_EXEC_TIME, p.LAST_EXECUTED, p.FIRST_LOAD_TIME"
+        " FROM information_schema.MV_PLANCACHE p"
+        " WHERE p.IS_PROFILE = 0 AND p.NODE_ID IN (SELECT ID FROM information_schema.MV_NODES WHERE TYPE IN ('MA', 'CA'))"
+        " AND p.QUERY_TEXT LIKE %s AND p.QUERY_TEXT NOT LIKE %s",
+        (like, "%information_schema%"),
+    )[1]
+    out = []
+    for r in rows:
+        text = history_store._text(r["q"])
+        dbname = r["DATABASE_NAME"] or None
+        if not _names_table(history_store.table_names(text, dbname), dbname, database, table):
+            continue
+        out.append({"text": history_store.mask_secrets(" ".join(text.split()))[:600], "database": dbname,
+                    "runs": int(r["COMMITS"] or 0) + int(r["ROLLBACKS"] or 0), "failed": int(r["ROLLBACKS"] or 0),
+                    "exec_ms": float(r["EXECUTION_TIME"] or 0), "avg_ms": float(r["AVERAGE_EXEC_TIME"] or 0),
+                    "last": history_store._ts(r["LAST_EXECUTED"]), "first": history_store._ts(r["FIRST_LOAD_TIME"]),
+                    "origin": history_store.origin(text), "stmt": history_store.statement_key(text, dbname, parameterized=True)})
+    return out
+
+
+def table_usage(database: str, table: str, days: int = USAGE_DAYS) -> dict[str, Any]:
+    from .. import history_store
+
+    days = max(1, min(int(days), 365))
+    since = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    _sync, plans = db.parallel(lambda: history_store.safe_sync(), lambda: _plans_naming(database, table))
+    runs = [r for r in history_store.kept_runs(None, since=since, min_ms=0, limit=_USAGE_RUNS_LIMIT)
+            if _names_table(r.get("tables") or [], r.get("database"), database, table)]
+
+    users: dict[str, dict[str, Any]] = {}
+    sources: dict[str, dict[str, Any]] = {}
+    stmts: dict[str, dict[str, Any]] = {}
+    for r in runs:
+        who = r.get("user") or "(unknown)"
+        src = _source_of(r.get("origin"))
+        u = users.setdefault(who, {"user": who, "runs": 0, "failed": 0, "ms": 0, "last": None, "sources": {}})
+        u["runs"] += 1
+        u["failed"] += 0 if r.get("ok") else 1
+        u["ms"] += int(r.get("ms") or 0)
+        u["last"] = max(u["last"] or "", r.get("finished") or "") or None
+        u["sources"][src] = u["sources"].get(src, 0) + 1
+        s = sources.setdefault(src, {"source": src, "runs": 0, "execs": 0, "last": None, "users": set()})
+        s["runs"] += 1
+        s["last"] = max(s["last"] or "", r.get("finished") or "") or None
+        s["users"].add(who)
+        k = r.get("stmt") or r.get("shape") or r.get("sample")
+        st = stmts.setdefault(k, {"text": r.get("sample") or "", "runs": 0, "execs": 0, "ms": 0, "last": None, "users": set(),
+                                  "source": src, "origin": r.get("origin")})
+        st["runs"] += 1
+        st["ms"] += int(r.get("ms") or 0)
+        st["last"] = max(st["last"] or "", r.get("finished") or "") or None
+        st["users"].add(who)
+    for p in plans:
+        src = _source_of(p["origin"])
+        s = sources.setdefault(src, {"source": src, "runs": 0, "execs": 0, "last": None, "users": set()})
+        s["execs"] += p["runs"]
+        s["last"] = max(s["last"] or "", p["last"] or "") or None
+        st = stmts.setdefault(p["stmt"] or p["text"], {"text": p["text"], "runs": 0, "execs": 0, "ms": 0, "last": None,
+                                                       "users": set(), "source": src, "origin": p["origin"]})
+        st["execs"] += p["runs"]
+        st["ms"] = max(st["ms"], round(p["exec_ms"]))
+        st["last"] = max(st["last"] or "", p["last"] or "") or None
+        if len(p["text"]) > len(st["text"]):
+            st["text"] = p["text"]
+
+    user_list = sorted(users.values(), key=lambda u: (-u["runs"], u["user"]))
+    for u in user_list:
+        u["sources"] = dict(sorted(u["sources"].items(), key=lambda kv: -kv[1]))
+    source_list = sorted(({**s, "users": len(s["users"])} for s in sources.values()), key=lambda s: -(s["runs"] + s["execs"]))
+    stmt_list = sorted(({**s, "users": sorted(s["users"])[:10]} for s in stmts.values()),
+                       key=lambda s: (-(s["execs"] or s["runs"]), -s["ms"]))
+    last = max([u["last"] or "" for u in user_list] + [p["last"] or "" for p in plans] + [""]) or None
+    return {
+        "database": database, "table": table, "days": days, "since": since,
+        "traced_runs": len(runs), "plan_execs": sum(p["runs"] for p in plans), "plans": len(plans), "last": last,
+        "users": user_list[:50], "user_count": len(user_list), "sources": source_list,
+        "statements": stmt_list[:_USAGE_TOP], "statement_count": len(stmt_list),
+        "runs_capped": len(runs) >= _USAGE_RUNS_LIMIT,
+        "sync_error": (_sync or {}).get("error"),
+    }
+
+
+def _usage_summary(d: dict[str, Any]) -> str:
+    who = ", ".join(f"{u['user']} ({u['runs']})" for u in d["users"][:8]) or "no traced runs"
+    src = ", ".join(f"{s['source']} {s['runs'] + s['execs']}" for s in d["sources"]) or "none"
+    return (f"{d['database']}.{d['table']} over the last {d['days']} day(s): {d['traced_runs']} traced run(s), "
+            f"{d['plan_execs']} plan-cache execution(s) in {d['plans']} plan(s); users: {who}; sources: {src}; "
+            f"last used {d['last'] or 'unknown'}.")
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=_READ_ONLY)
+def schema_explorer_table_usage(database: str, table: str, days: int = USAGE_DAYS) -> CallToolResult:
+    """Who uses a table: users, sources (SAS CAS / SAS in-database / Studio / other), how often, when last, and the
+    statements touching it, from the query history store and the plan cache (read-only)."""
+    d = table_usage(database, table, days)
+    return tool_result(_usage_summary(d), d)
+
+
+# --------------------------------------------------------------------------
 # Skew: how evenly a table's rows and data are spread over the partitions and
 # leaves. Computed on demand (a button / tab in the app), never on a tree click.
 #

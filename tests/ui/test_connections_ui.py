@@ -107,7 +107,7 @@ def test_connections_sas_viya_list_and_no_save_on_sign_in(ui, app_url, viya_conn
     expect(card_new).to_contain_text("https://viya-new.invalid")
     assert viya_connections.ok("sas_connections_state")["active"] == _VIYA_B  # saving doesn't switch
     card_new.get_by_role("button", name="Delete").click()
-    card_new.locator(".s2-confirm .danger").click()  # the inline confirmation
+    f.locator(".s2-danger-dlg .s2-danger-ok").click()  # the shared danger confirmation (S2.confirmDanger)
     expect(card_new).to_have_count(0)
     assert _VIYA_NEW not in {c["name"] for c in viya_connections.ok("sas_connections_state")["connections"]}
     assert not banners(page), banners(page)

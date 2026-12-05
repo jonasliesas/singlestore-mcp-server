@@ -1404,6 +1404,12 @@ async function loadAllRows(r) {
     }
   } finally { loadingMore = false; if (state.result === r) r.sas ? renderSasStatus(r) : renderResultStatus(); }
 }
+// "Ask Claude" about a result: the statement and its first rows go to the chat (the editor's own chat panel is about the SQL).
+function askResultButton(r) {
+  return S2.askClaudeButton({ class: "ghost", title: "Ask Claude about this result in the chat (the statement and the first rows are sent)",
+    onclick: () => S2.askAboutTable(`the result of this ${r.sas ? langOf(r.language).label : "SingleStore SQL"} statement:\n\n\`\`\`sql\n${String(r.sql ?? "").slice(0, 3000)}\n\`\`\`\n\nThe rows`,
+      () => ({ columns: r.columns, rows: r.rows }), "Explain what the result shows and point out anything unusual.") });
+}
 async function exportCsv(r, btn) {
   if (btn) { btn.disabled = true; btn.textContent = "Exporting…"; }
   try {
@@ -1994,7 +2000,7 @@ function resultStatusParts(r, note) {
   }
   if (r.has_result_set && r.rows.length) {
     parts.push(h("button", { class: "s2-btn ghost", title: isStream(r) ? "Every row of the result (loads the rest first)" : "",
-      onclick: (e) => exportCsv(r, e.currentTarget) }, "Export CSV"));
+      onclick: (e) => exportCsv(r, e.currentTarget) }, "Export CSV"), askResultButton(r));
   }
   for (const w of r.warnings ?? []) parts.push(h("span", { class: "s2-badge warn", title: w }, "Warning"));
   return parts.filter(Boolean);
@@ -2029,7 +2035,7 @@ function sasStatusParts(r, cur, tabs) {
     h("span", { class: "sq-seg sq-sasview", role: "group", "aria-label": "SAS result" }, tabs.map(([id, label]) => h("button", { "aria-pressed": String(cur === id),
       "data-view": id, onclick: () => { state.sasView = id; renderResults(); } }, label))));
   if (cur === "result" && r.has_result_set && r.rows.length) {
-    parts.push(h("button", { class: "s2-btn ghost", title: sasMore(r) ? "Every row of the result (loads the rest first)" : "", onclick: (e) => exportCsv(r, e.currentTarget) }, "Export CSV"));
+    parts.push(h("button", { class: "s2-btn ghost", title: sasMore(r) ? "Every row of the result (loads the rest first)" : "", onclick: (e) => exportCsv(r, e.currentTarget) }, "Export CSV"), askResultButton(r));
   }
   return parts.filter(Boolean);
 }
@@ -2723,7 +2729,7 @@ function renderHistory() {
   if (histPanel.hidden) return;
 
   const clearBtn = h("button", { class: "s2-btn danger", disabled: !state.historyCount, onclick: async () => {
-    if (!(await S2.confirmInline(clearBtn, `Remove all ${state.historyCount} statements from the history?`, "Clear history"))) return;
+    if (!(await S2.confirmDanger({ title: "Clear the SQL history?", detail: `All ${state.historyCount} statements are removed from the editor's history. This can't be undone.`, confirmLabel: "Clear history" }))) return;
     try { await S2.callTool("sql_editor_history_clear", {}); } catch (err) { S2.toast(`Couldn't clear: ${cleanError(err).message}`, "err"); }
     loadHistory();
   } }, "Clear…");

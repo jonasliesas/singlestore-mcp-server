@@ -53,7 +53,7 @@ register_app(
 # The workspace shell: SQL editor plus the Schema, Pipelines and Cluster apps
 # as views behind a left-hand rail. sql_editor opens it.
 WORKSPACE_URI = "ui://singlestore/workspace.html"
-WORKSPACE_VIEWS = ("sql", "notebook", "schema", "pipelines", "cluster", "history", "security", "config", "alerts", "workload", "connections")
+WORKSPACE_VIEWS = ("sql", "home", "notebook", "schema", "pipelines", "cluster", "history", "security", "config", "alerts", "workload", "connections")
 register_app(
     WORKSPACE_URI,
     "workspace.html",
@@ -125,7 +125,7 @@ def sql_editor(
     Args:
         database: Database to start in (case-sensitive).
         sql: SQL to put in the editor (not run automatically).
-        view: View to show first: "sql" (default), "notebook", "schema", "pipelines", "cluster", "history" (Query History), "alerts", "workload" or "connections".
+        view: View to show first: "sql" (default), "home" (start page: recent work, cluster status), "notebook", "schema", "pipelines", "cluster", "history" (Query History), "alerts", "workload" or "connections".
         table: For view="schema": table to pre-select in `database`.
         new_tab: With `sql`: open it in a new editor tab instead of the active one.
     """

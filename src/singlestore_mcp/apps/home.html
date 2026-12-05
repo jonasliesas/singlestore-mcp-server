@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home</title>
+<!--S2:HEAD-->
+<style>
+  .hm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+  .hm-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .hm-card h2 { margin: 0; font-size: var(--s2-fs-sm, 13px); font-weight: var(--font-weight-semibold, 600); display: flex; align-items: center; gap: 8px; }
+  .hm-card h2 .s2-spacer { flex: 1; }
+  .hm-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+  .hm-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: left; cursor: pointer;
+    padding: 4px 6px; border-radius: var(--s2-radius-sm); font: inherit; color: inherit; min-width: 0; }
+  .hm-item:hover, .hm-item:focus-visible { background: var(--s2-info-bg); }
+  .hm-item .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hm-item .m { color: var(--s2-text-3); font-size: var(--s2-fs-xs); white-space: nowrap; }
+  .hm-item .dirty { color: var(--s2-warn); }
+  .hm-glance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .hm-stat { border: 1px solid var(--s2-border-2); border-radius: var(--s2-radius-sm); padding: 6px 8px; background: none; cursor: pointer;
+    text-align: left; font: inherit; color: inherit; }
+  .hm-stat:hover { background: var(--s2-bg-2); }
+  .hm-stat .k { font-size: 11px; color: var(--s2-text-2); }
+  .hm-stat .v { font-size: 16px; font-weight: var(--font-weight-semibold, 600); font-variant-numeric: tabular-nums; }
+  .hm-stat.err .v { color: var(--s2-err); }
+  .hm-stat.warn .v { color: var(--s2-warn); }
+  .hm-stat.ok .v { color: var(--s2-ok); }
+  .hm-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hm-empty { color: var(--s2-text-3); font-size: var(--s2-fs-xs); padding: 2px 6px; }
+  kbd { font-family: var(--s2-mono); font-size: 11px; padding: 0 4px; border: 1px solid var(--s2-border); border-radius: 3px; background: var(--s2-bg-2); }
+</style>
+</head>
+<body>
+<div id="root"><div class="s2-empty"><span class="s2-spinner"></span> Loading…</div></div>
+<script type="module">
+const { h, fmt } = S2;
+const root = document.getElementById("root");
+const state = { data: null, error: null, loading: false, alerts: null, health: null };
+
+// In the Workspace the items open other views; on its own (a browser tab of this view only) they can't.
+const go = (view, args = {}) => {
+  if (!S2.embedded()) { S2.toast("Open the Workspace to switch views"); return; }
+  S2.openView(view, args);
+};
+
+async function refresh({ cluster = true } = {}) {
+  state.loading = true;
+  render();
+  try {
+    const d = await S2.callTool("workspace_home_data", { cluster });
+    if (!cluster && state.data?.cluster) d.cluster = state.data.cluster;  // local state only: keep the last cluster read
+    state.data = d;
+    state.error = null;
+  } catch (e) { state.error = e; }
+  state.loading = false;
+  render();
+  reportContext();
+  readExtras();
+}
+// In-memory state on the server only (no cluster query): unacknowledged alerts and the connection health line.
+async function readExtras() {
+  const [a, hl] = await Promise.all([S2.callTool("alerts_badge", {}).catch(() => null), S2.callTool("connection_health", { probe: "none" }).catch(() => null)]);
+  state.alerts = a; state.health = hl;
+  render();
+}
+
+function reportContext() {
+  const d = state.data;
+  if (!d) return;
+  const c = d.cluster ?? {};
+  S2.updateModelContext(`The user is on the Workspace's Home page: ${d.sql_tabs.length} SQL tab(s), ${d.notebooks.length} recent notebook(s), `
+    + `${d.workloads.length} workload(s)${d.saved_statements != null ? `, ${d.saved_statements} saved statement(s)` : ""}`
+    + `${c.nodes_total ? `; cluster ${c.nodes_online} of ${c.nodes_total} nodes online` : ""}.`);
+}
+
+const item = (label, meta, onclick, extra = {}) => h("li", {}, h("button", { class: "hm-item", onclick, title: extra.title ?? label },
+  h("span", { class: "n" }, label, extra.dirty ? h("span", { class: "dirty", title: "Unsaved changes" }, " ●") : null),
+  meta ? h("span", { class: "m" }, meta) : null));
+const list = (items, empty) => items.length ? h("ul", { class: "hm-list" }, items) : h("div", { class: "hm-empty" }, empty);
+const card = (title, actions, ...body) => h("section", { class: "s2-card hm-card", "aria-label": title },
+  h("h2", {}, title, h("span", { class: "s2-spacer" }), actions), ...body);
+const stat = (k, v, cls, onclick, title) => h("button", { class: `hm-stat ${cls ?? ""}`, onclick, title: title ?? k }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
+const baseName = (p) => String(p ?? "").split(/[\\/]/).pop();
+const when = (t) => (t ? fmt.relTime(typeof t === "number" && t > 1e12 ? t / 1000 : t) : "");
+
+function glance() {
+  const d = state.data, c = d.cluster ?? {};
+  const pipes = c.pipelines ?? {};
+  const pipeErr = (pipes.Error ?? 0);
+  const alerts = state.alerts?.unacknowledged ?? null;
+  const down = Object.values(state.health?.services ?? {}).filter((s) => s.state === "down").length;
+  return card("Cluster at a glance", h("button", { class: "s2-btn ghost", title: "Read the cluster again", "aria-label": "Refresh Home", disabled: state.loading, onclick: () => refresh() },
+      state.loading ? h("span", { class: "s2-spinner" }) : "↻"),
+    h("div", { class: "s2-small s2-muted" }, "Connection: ", h("strong", {}, d.connection ?? "none"),
+      down ? h("span", { class: "s2-badge err", style: { marginLeft: "6px" } }, "connection lost") : null),
+    c.error ? S2.errorBox(new Error(`Couldn't read the cluster: ${c.error}`)) : h("div", { class: "hm-glance" },
+      stat("Nodes online", c.nodes_total ? `${c.nodes_online} / ${c.nodes_total}` : "–", c.nodes_total && c.nodes_online < c.nodes_total ? "err" : "ok",
+        () => go("cluster"), (c.nodes ?? []).map((n) => `${n.TYPE} ${n.STATE}: ${n.n}`).join("\n") || "Nodes"),
+      stat("Pipelines", `${pipes.Running ?? 0} running`, pipeErr ? "err" : "", () => go("pipelines"),
+        Object.entries(pipes).map(([s, n]) => `${s}: ${n}`).join("\n") || "No pipelines"),
+      stat("Alerts", alerts == null ? "–" : String(alerts), alerts ? "warn" : "", () => go("alerts"), "Unacknowledged alerts")));
+}
+
+function shortcuts() {
+  return card("Shortcuts", null,
+    h("div", { class: "hm-shortcuts" },
+      h("button", { class: "s2-btn primary", onclick: () => go("sql:new") }, "New SQL tab"),
+      h("button", { class: "s2-btn", onclick: () => go("notebook:new") }, "New notebook"),
+      h("button", { class: "s2-btn", onclick: () => go("schema") }, "Schema Explorer"),
+      h("button", { class: "s2-btn", onclick: () => go("history") }, "Query History"),
+      h("button", { class: "s2-btn", onclick: () => go("pipelines", { create_pipeline: true }) }, "Create pipeline…"),
+      h("button", { class: "s2-btn", onclick: () => go("workload") }, "Workload")),
+    h("div", { class: "s2-small s2-muted" }, "Press ", h("kbd", {}, "Ctrl"), "+", h("kbd", {}, "K"),
+      " anywhere in the Workspace to search views, tabs, files, tables and actions."));
+}
+
+function render() {
+  if (!state.data) {
+    root.replaceChildren(state.error ? S2.errorBox(state.error) : h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Loading…"));
+    return;
+  }
+  const d = state.data;
+  const tabs = d.sql_tabs.map((t) => item(t.title || baseName(t.file) || `untitled ${t.n}`,
+    [t.database, t.id === d.sql_active ? "active" : null].filter(Boolean).join(" · "), () => go(`sql:${t.id}`), { dirty: t.dirty, title: t.path ?? t.file ?? "" }));
+  const files = d.recent_files.map((f) => item(f.name, when(f.t), () => go("sql:new", { open_file: f.path }), { title: f.path }));
+  const notebooks = d.notebooks.map((n) => item(n.name, when(n.modified), () => go("notebook:new", { name: n.name })));
+  const workloads = d.workloads.map((w) => item(w.name, `${w.statements} stmt · ${w.runs} run${w.runs === 1 ? "" : "s"}`, () => go("workload")));
+  root.replaceChildren(
+    h("div", { class: "s2-header" },
+      h("div", {}, h("h1", { class: "s2-title" }, "Home"),
+        h("div", { class: "s2-subtitle" }, "Recent work, the cluster at a glance and shortcuts")),
+      h("span", { class: "s2-spacer" })),
+    ...(state.error ? [h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`)] : []),
+    h("div", { class: "hm-grid" },
+      glance(),
+      shortcuts(),
+      card("SQL tabs", h("button", { class: "s2-btn ghost", onclick: () => go("sql:new") }, "+ New"), list(tabs, "No SQL tabs yet.")),
+      card("Recent SQL files", null, list(files, "No recent files: Open or Save one in the SQL Editor.")),
+      card("Notebooks", h("button", { class: "s2-btn ghost", onclick: () => go("notebook:new") }, "+ New"), list(notebooks, "No notebooks in the SQL folder yet.")),
+      card("Workloads", d.workload_running ? h("span", { class: "s2-badge info" }, "running") : null, list(workloads, "No saved workloads.")),
+      card("Saved statements", null,
+        h("div", { class: "s2-small" }, d.saved_statements == null ? "–" : h("strong", {}, fmt.number(d.saved_statements)),
+          " statement(s) saved in Query History · ", h("strong", {}, fmt.number(d.history_count)), " in the SQL Editor's run history"),
+        h("div", {}, h("button", { class: "s2-btn", onclick: () => go("history") }, "Open Query History")))));
+}
+render = S2.holdWhilePressed(render);
+
+window.addEventListener("s2:visible", () => { if (state.data) refresh({ cluster: false }); });
+window.addEventListener("s2:connection-changed", () => refresh());
+window.addEventListener("s2:reconnected", () => refresh());
+
+await S2.connect({
+  name: "singlestore-home",
+  onToolResult(result) {
+    try { state.data = S2.resultData(result); state.error = null; } catch (e) { state.error = e; }
+    render();
+    reportContext();
+    readExtras();
+  },
+});
+</script>
+</body>
+</html>

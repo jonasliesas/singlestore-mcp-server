@@ -275,7 +275,7 @@ function usersTab() {
       d.password_expiration_seconds != null ? `password_expiration_seconds = ${d.password_expiration_seconds}.` : ""),
     Object.keys(d.errors ?? {}).length ? h("div", { class: "sc-notice warn" }, "Some views couldn't be read: " +
       Object.entries(d.errors).map(([k, v]) => `${k} (${v})`).join("; ")) : null,
-    usersTable(list),
+    ...[usersTable(list)].flat(),
   ];
 }
 
@@ -330,8 +330,13 @@ function usersTable(list) {
         u.all_checked === false ? h("span", { class: "s2-faint", title: "SHOW GRANTS couldn't be read for this user, so ALL PRIVILEGES wasn't checked" }, "?") : null))));
     if (open) body.append(h("tr", { class: "sc-detail" }, h("td", { colspan: String(cols.length) }, userDetail(u))));
   }
-  return h("div", { class: "s2-table-wrap sc-wrap tall" },
-    h("table", { class: "s2-table sc-table" }, h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c === "Conns" ? "num" : "" }, c)))), body));
+  return [
+    h("div", { class: "sc-bar", style: { justifyContent: "flex-end", margin: "4px 0" } },
+      S2.tableActions({ name: "users", what: "the SingleStore users (Security view; no passwords)",
+        get: () => ({ columns: ["User", "Host", "Type", "Status", "Connections", "Password age days", "Default pool", "Groups", "Last traced query", "Flags"],
+          rows: list.map((u) => [u.user, u.host, u.type, u.account_status, u.connections, u.password_age_days, u.default_pool, u.groups.join(" "), u.last_seen, u.flags.join(" ")]) }) })),
+    h("div", { class: "s2-table-wrap sc-wrap tall" },
+      h("table", { class: "s2-table sc-table" }, h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c === "Conns" ? "num" : "" }, c)))), body))];
 }
 
 async function toggleUser(u) {
@@ -486,7 +491,11 @@ function rolesTab() {
       h("span", { class: "s2-faint s2-small" }, "Privileges reach users only through groups; roles hold the privileges."),
       h("span", { class: "s2-spacer" }), roleSearch,
       h("label", { class: "sc-auto s2-small s2-muted" }, h("input", { type: "checkbox", checked: state.onlyUsed, onchange: (e) => { state.onlyUsed = e.target.checked; render(); } }),
-        `Only groups with users (${d.groups.filter((g) => g.members.length).length} of ${d.groups.length})`)),
+        `Only groups with users (${d.groups.filter((g) => g.members.length).length} of ${d.groups.length})`),
+      S2.tableActions({ name: "groups", what: "the SingleStore groups, their users and roles (Security view)",
+        get: () => ({ columns: ["Group", "Users", "Roles", "Privileges"],
+          rows: groups.map((g) => [g.group, g.members.join(" "), g.roles.join(" "),
+            g.roles.flatMap((r) => (roleBy[r]?.privileges ?? []).map((p) => `${p.object}: ${p.privileges.join(", ")}`)).join("; ")]) }) })),
     Object.keys(d.errors ?? {}).length ? h("div", { class: "sc-notice warn" }, "Some views couldn't be read: " + Object.entries(d.errors).map(([k, v]) => `${k} (${v})`).join("; ")) : null,
     groups.length ? h("div", { class: "s2-table-wrap sc-wrap" }, h("table", { class: "s2-table sc-table" },
       h("thead", {}, h("tr", {}, ["Users", "Group", "Roles", "Privileges (via the roles)", canChange() ? "Change" : null].filter(Boolean).map((c) => h("th", {}, c)))),
@@ -501,7 +510,10 @@ function rolesTab() {
           g.roles.map((r) => actBtn(`Revoke ${r}…`, { action: "revoke_role", group: g.group, role: r })),
           actBtn("Add user…", { action: "grant_group", group: g.group }),
           actBtn("Drop…", { action: "drop_group", group: g.group }, { cls: "danger" })], { title: `Change group ${g.group}` })) : null))))) : h("div", { class: "s2-empty" }, "No groups match."),
-    h("div", { class: "sc-section" }, h("h2", {}, `Roles (${roles.length})`)),
+    h("div", { class: "sc-section" }, h("h2", {}, `Roles (${roles.length})`), h("span", { class: "s2-spacer" }),
+      S2.tableActions({ name: "roles", what: "the SingleStore roles and their privileges (Security view)",
+        get: () => ({ columns: ["Role", "Granted to groups", "Privileges"],
+          rows: roles.map((r) => [r.role, r.groups.join(" "), r.privileges.map((p) => `${p.object}: ${p.privileges.join(", ")}`).join("; ")]) }) })),
     h("div", { class: "s2-table-wrap sc-wrap" }, h("table", { class: "s2-table sc-table" },
       h("thead", {}, h("tr", {}, ["Role", "Granted to groups", "Privileges", canChange() ? "Change" : null].filter(Boolean).map((c) => h("th", {}, c)))),
       h("tbody", {}, roles.map((r) => h("tr", {},
@@ -555,7 +567,10 @@ function whoResult(w) {
   const kinds = { global: ["global", "Via a privilege on *.* (all databases)"], direct: ["direct", "Granted to the user on this object"], role: ["role", "Through a role given to one of the user's groups"] };
   return h("div", {},
     h("div", { class: "s2-small s2-muted", style: { margin: "4px 0 6px" } },
-      `${w.users_with_access} of ${w.total_users} users have privileges on ${target}`, w.exists ? "" : " (no such object found: the grants are listed anyway)"),
+      `${w.users_with_access} of ${w.total_users} users have privileges on ${target}`, w.exists ? "" : " (no such object found: the grants are listed anyway)",
+      w.rows.length ? [" ", S2.tableActions({ name: `who-can-access-${target}`, what: `who can access ${target} on SingleStore (Security view)`,
+        get: () => ({ columns: ["User", "Host", "Privileges", "On", "How"],
+          rows: w.rows.map((r) => [r.user, r.host, r.privileges.join(", "), r.scope, (r.hows ?? [r.how]).join("; ")]) }) })] : null),
     w.rows.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "300px" } }, h("table", { class: "s2-table sc-table" },
       h("thead", {}, h("tr", {}, ["User", "Privileges", "On", "How"].map((c) => h("th", {}, c)))),
       h("tbody", {}, w.rows.map((r) => h("tr", {},
@@ -605,7 +620,11 @@ function poolsTab() {
     h("div", { class: "sc-section", style: { marginTop: "4px" } }, h("h2", {}, `Pools (${d.pools.length})`),
       actBtn("+ New pool", { action: "create_pool", settings: {} }, { cls: "primary" }),
       h("span", { class: "s2-faint s2-small" }, "Limits from RESOURCE_POOLS (– = not set = no limit). Status summed over nodes (MV_RESOURCE_POOL_STATUS); killed / finished / queue time count since each node started."),
-      h("span", { class: "s2-small" }, h("span", { class: "sc-key", style: { background: "var(--s2-info)" } }), "running ", h("span", { class: "sc-key", style: { background: "var(--s2-warn)" } }), "queued")),
+      h("span", { class: "s2-small" }, h("span", { class: "sc-key", style: { background: "var(--s2-info)" } }), "running ", h("span", { class: "sc-key", style: { background: "var(--s2-warn)" } }), "queued"),
+      S2.tableActions({ name: "resource-pools", what: "the SingleStore resource pools, their limits and status (Security view)",
+        get: () => ({ columns: ["Pool", ...LIMITS.map((l) => l[1]), "Running", "Queued", "Killed", "Finished", "Avg queue ms", "Memory bytes", "Default for"],
+          rows: d.pools.map((p) => [p.pool, ...LIMITS.map(([k]) => p.config[k]), p.status?.running, p.status?.queued, p.status?.killed, p.status?.finished,
+            p.status?.avg_queue_ms, p.status?.memory_bytes, p.default_for.join(" ")]) }) })),
     h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table sc-table sc-pools" },
       h("thead", {}, h("tr", {}, ["Pool", ...LIMITS.map((l) => l[1]), "Running", "Queued", "Killed", "Finished", "Avg queue", "Memory", "Last 15 min", "Default for", ...(canChange() ? ["Change"] : [])]
         .map((c, i) => h("th", { class: i > 0 && i <= LIMITS.length + 6 ? "num" : "" }, c)))),

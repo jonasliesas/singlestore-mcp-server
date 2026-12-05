@@ -270,6 +270,9 @@ function renderHeader() {
       }, state.sqlOpen ? "Hide SQL ▴" : "SQL ▾"),
       h("button", { class: "s2-btn", disabled: !d?.has_result_set || !d.rows.length, onclick: exportCsv,
         title: "Export the current (filtered + sorted) rows as CSV" }, "Export CSV"),
+      d?.has_result_set && d.rows.length ? S2.askClaudeButton({ title: "Ask Claude about these rows in the chat (the query and the first rows, as filtered and sorted, are sent)",
+        onclick: () => S2.askAboutTable(`the result of this SingleStore query:\n\n\`\`\`sql\n${String(state.args.sql ?? "").slice(0, 3000)}\n\`\`\`\n\nThe rows`,
+          () => ({ columns: d.columns, rows: state.view.map((i) => d.rows[i]) })) }) : null,
       S2.openInBrowserButton("query_grid", () => state.args),
       S2.fullscreenButton()));
 }

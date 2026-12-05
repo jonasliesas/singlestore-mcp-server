@@ -38,6 +38,22 @@
   .pm-spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 22px; vertical-align: middle; }
   .pm-spark span { width: 5px; min-height: 2px; border-radius: 1px; }
   .pm-msg-cell { white-space: normal !important; max-width: 520px !important; min-width: 240px; }
+  /* Create / Edit pipeline form */
+  .pf { margin-bottom: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; border-left: 3px solid var(--s2-info); }
+  .pf h2 { margin: 0; font-size: var(--s2-fs-sm, 13px); display: flex; align-items: center; gap: 8px; }
+  .pf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 12px; }
+  .pf-f { display: flex; flex-direction: column; gap: 3px; font-size: var(--s2-fs-xs); color: var(--s2-text-2); min-width: 0; }
+  .pf-f.wide { grid-column: 1 / -1; }
+  .pf-f .s2-input, .pf-f select, .pf-f textarea { width: 100%; box-sizing: border-box; font-size: var(--s2-fs-xs); }
+  .pf-f textarea { font-family: var(--s2-mono); min-height: 64px; resize: vertical; padding: 5px 7px; border: 1px solid var(--s2-border); border-radius: var(--s2-radius-sm); background: var(--s2-bg); color: var(--s2-text); }
+  .pf-f .hint { color: var(--s2-text-3); font-size: 11px; }
+  .pf-sec { font-size: var(--s2-fs-xs); font-weight: var(--font-weight-semibold, 600); color: var(--s2-text-2); margin-top: 2px; }
+  .pf-cred { display: grid; grid-template-columns: minmax(120px, 220px) minmax(160px, 1fr) auto; gap: 4px 8px; align-items: center; }
+  .pf-note { font-size: var(--s2-fs-xs); padding: 6px 9px; border-radius: var(--s2-radius-sm); background: var(--s2-warn-bg); color: var(--s2-warn); }
+  .pf-note.info { background: var(--s2-info-bg); color: var(--s2-text-2); }
+  .pf-sql { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: var(--s2-fs-xs); }
+  .pf-btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pf-check { display: inline-flex; gap: 5px; align-items: center; font-size: var(--s2-fs-xs); cursor: pointer; }
 </style>
 </head>
 <body>
@@ -180,8 +196,9 @@ async function startPipeline(p, button) {
   await runAction(p, "start_pipeline", { pipeline_name: p.name, database: p.database }, `Started ${p.name}`);
 }
 
-async function stopPipeline(p, button) {
-  if (!(await S2.confirmInline(button, `Stop ${p.name}?`, "Stop"))) return;
+async function stopPipeline(p) {
+  if (!(await S2.confirmDanger({ title: `Stop pipeline ${p.name}?`, detail: `${p.database}.${p.name} stops loading after its current batch; start it again to resume from where it stopped.`,
+    sql: `STOP PIPELINE \`${p.name}\`;`, confirmLabel: "Stop" }))) return;
   await runAction(p, "stop_pipeline", { pipeline_name: p.name, database: p.database }, `Stopped ${p.name}`);
 }
 
@@ -236,6 +253,17 @@ function reportContext() {
   S2.updateModelContext(`User is viewing the Pipeline Monitor (${state.database ?? "all databases"}):\n${lines.join("\n")}`);
 }
 
+function pipelineRows() {
+  const rows = (state.data?.pipelines ?? []).map((p) => {
+    const nb = newestBatch(p), g = p.progress;
+    return { Database: p.database, Pipeline: p.name, State: p.state, Source: p.source_type, Location: p.source, Table: p.target_table,
+      Progress: !g ? "" : g.kind === "kafka" ? `${g.lag} messages behind` : `${g.loaded}/${g.total} files${g.skipped ? `, ${g.skipped} skipped` : ""}`,
+      "Last batch": nb ? `${nb.state} ${fmt.dateTime(nb.unix)}` : "", "Last batch rows": nb?.rows ?? "", Errors: p.error_count,
+      "Latest error": p.last_error?.message ?? "" };
+  });
+  return { columns: ["Database", "Pipeline", "State", "Source", "Location", "Table", "Progress", "Last batch", "Last batch rows", "Errors", "Latest error"], rows };
+}
+
 function header() {
   const ps = state.data?.pipelines ?? [];
   const counts = {};
@@ -254,6 +282,10 @@ function header() {
       }, `${n} ${s}`))),
     h("label", { class: "pm-auto s2-small s2-muted", title: `Refresh every ${AUTO_REFRESH_MS / 1000}s` },
       h("input", { type: "checkbox", checked: state.auto, onchange: (e) => setAuto(e.target.checked) }), "Auto-refresh"),
+    ps.length ? S2.tableActions({ name: "pipelines", what: `the SingleStore pipelines in ${state.database ?? "all databases"}`, get: pipelineRows,
+      question: "Which pipelines need attention (errors, lag, stalled, paused) and what should I do about each?" }) : null,
+    h("button", { class: "s2-btn primary", title: "Create a pipeline from S3, Kafka, a folder, Azure, GCS or a link (shows the SQL first)",
+      onclick: () => openForm("create") }, "Create pipeline…"),
     h("button", { class: "s2-btn", onclick: () => refresh(), disabled: state.loading },
       state.loading ? h("span", { class: "s2-spinner" }) : null, "Refresh"),
     S2.openInBrowserButton("pipeline_monitor", () => ({ database: state.database })),
@@ -270,13 +302,15 @@ function card(p) {
   const actions = h("div", { class: "s2-toolbar" },
     busy ? h("span", { class: "s2-spinner", title: "Working…" }) : null,
     running
-      ? h("button", { class: "s2-btn danger", disabled: busy, onclick: (e) => stopPipeline(p, e.currentTarget) }, "Stop")
+      ? h("button", { class: "s2-btn danger", disabled: busy, onclick: () => stopPipeline(p) }, "Stop")
       : h("button", { class: "s2-btn", disabled: busy, onclick: (e) => startPipeline(p, e.currentTarget) }, "Start"),
     h("button", {
       class: "s2-btn", disabled: busy || running, onclick: () => testPipeline(p),
       title: running ? "Stop the pipeline to test it"
         : "Extract and transform a sample without loading it. A failed test is recorded in the pipeline's batch history and error log.",
     }, "Test"),
+    h("button", { class: "s2-btn", disabled: busy, title: "Change this pipeline's settings (ALTER PIPELINE: batch interval, CONFIG, credentials, CSV options, …); shows the SQL first",
+      onclick: () => openForm("alter", p) }, "Edit…"),
     h("button", { class: "s2-btn ghost", "aria-expanded": String(open), onclick: () => toggleDetails(p) }, open ? "Hide" : "Details"));
 
   const hasError = p.error_count && p.state !== "Stopped";
@@ -321,7 +355,9 @@ function details(p, nb) {
   if (d.test) {
     sections.push(h("div", {},
       h("div", { class: "pm-section-title" }, "Test run (sample, nothing loaded)",
-        d.test.loading ? h("span", { class: "s2-spinner" }) : null),
+        d.test.loading ? h("span", { class: "s2-spinner" }) : null,
+        d.test.result?.rows?.length ? S2.tableActions({ name: `${p.name}-test`, what: `a TEST PIPELINE sample of the SingleStore pipeline ${p.database}.${p.name} (${p.source_type} ${p.source} into ${p.target_table})`,
+          get: () => ({ columns: d.test.result.columns, rows: d.test.result.rows }), question: "Does this sample look right for the target table? Point out parsing or mapping problems." }) : null),
       d.test.error ? S2.errorBox(d.test.error)
         : d.test.result ? (d.test.result.rows?.length
             ? S2.dataTable(d.test.result.columns, d.test.result.rows, { maxHeight: "260px", data: true })
@@ -333,7 +369,9 @@ function details(p, nb) {
     const e = d.errors ?? {};
     sections.push(h("div", {},
       h("div", { class: "pm-section-title" }, `Recent errors (${fmt.number(p.error_count)} total)`,
-        e.loading ? h("span", { class: "s2-spinner" }) : null),
+        e.loading ? h("span", { class: "s2-spinner" }) : null,
+        e.rows?.length ? S2.tableActions({ name: `${p.name}-errors`, what: `the recent errors of the SingleStore pipeline ${p.database}.${p.name} (${p.source_type} ${p.source} into ${p.target_table})`,
+          get: () => ({ columns: Object.keys(e.rows[0]), rows: e.rows }), question: "Diagnose the likely cause of these errors and suggest how to fix the pipeline." }) : null),
       e.error ? S2.errorBox(e.error)
         : e.rows ? S2.dataTable(["When", "Type", "Message", "Batch"], e.rows.map((r) => ({
             When: fmt.dateTime(r.ERROR_UNIX_TIMESTAMP), Type: r.ERROR_TYPE, Message: r.ERROR_MESSAGE, Batch: r.BATCH_ID,
@@ -342,6 +380,328 @@ function details(p, nb) {
   }
   return h("div", { class: "pm-details" }, sections);
 }
+
+// ---------------------------------------------------------------- Create / Edit pipeline
+// The form sends its fields; the server builds the statement (pipeline_form_preview shows it with credentials as ***,
+// pipeline_form_apply runs exactly that after the confirm dialog). Credentials live only in this form's fields while it
+// is open: never in the preview, the result, the model context or any saved state. The form is built once per open
+// and kept across the monitor's re-renders (auto-refresh), so typing isn't interrupted.
+const SOURCE_INFO = {
+  S3: { label: "Amazon S3", loc: "bucket/path/ (or bucket/path/*.csv)", config: '{"region": "us-east-1"}' },
+  KAFKA: { label: "Kafka", loc: "broker-host:9092/topic", config: '{"security.protocol": "SASL_SSL", "sasl.mechanism": "PLAIN"}' },
+  FS: { label: "File system (on the cluster's nodes)", loc: "/data/incoming/*.csv", config: "" },
+  AZURE: { label: "Azure Blob", loc: "container/path/", config: "" },
+  GCS: { label: "Google Cloud Storage", loc: "bucket/path/", config: "" },
+  LINK: { label: "Link (stored connection)", loc: "path or topic the link points into", config: "" },
+};
+const CRED_KEYS = {
+  S3: ["aws_access_key_id", "aws_secret_access_key", "aws_session_token", "role_arn"],
+  AZURE: ["account_name", "account_key"], GCS: ["access_id", "secret_key"], KAFKA: ["sasl.username", "sasl.password"], FS: [], LINK: [],
+};
+const ERRORS = [["", "Stop the batch on an error (default)"], ["skip_all", "SKIP ALL ERRORS"], ["skip_duplicate", "SKIP DUPLICATE KEY ERRORS"],
+  ["skip_parser", "SKIP PARSER ERRORS"], ["skip_constraint", "SKIP CONSTRAINT ERRORS"], ["replace", "REPLACE (duplicate keys replace rows)"], ["ignore", "IGNORE"]];
+const TEST_NOTE = "A failed test is recorded in the pipeline's error history (information_schema.PIPELINES_ERRORS), so the monitor shows those errors for this pipeline afterwards.";
+const esc = (s) => String(s ?? "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+const unesc = (s) => String(s ?? "").replace(/\\(.)/g, (_, c) => ({ n: "\n", r: "\r", t: "\t", "\\": "\\" }[c] ?? c));
+
+function blankSpec() {
+  return { name: "", database: state.database ?? "", source: "S3", location: "", link: "", config: SOURCE_INFO.S3.config, table: "", format: "CSV",
+    fields_terminated_by: ",", fields_enclosed_by: '"', fields_escaped_by: "\\", lines_terminated_by: "\n", ignore_lines: "", columns: "",
+    mapping: "", avro_registry: "", errors: "", batch_interval: "", max_partitions_per_batch: "" };
+}
+async function openForm(mode, p = null) {
+  state.form = { mode, spec: blankSpec(), creds: [], preview: null, previewErr: null, busy: false, result: null, error: null,
+    test: true, current: null, ddl: null, loading: mode === "alter", target: p ? { name: p.name, database: p.database } : null, el: h("div", { class: "s2-card pf" }) };
+  if (mode === "create") state.form.creds = CRED_KEYS.S3.slice(0, 2).map((key) => ({ key, value: "" }));
+  render();
+  buildForm();
+  state.form.el.scrollIntoView?.({ block: "nearest" });
+  if (mode === "alter") {
+    const f = state.form;
+    try {
+      const [cur, ddl] = await Promise.all([
+        S2.callTool("pipeline_form_load", { pipeline_name: p.name, database: p.database }),
+        S2.callTool("get_pipeline_ddl", { pipeline_name: p.name, database: p.database }).catch(() => null)]);
+      if (state.form !== f) return;
+      f.current = cur;
+      f.ddl = ddl?.rows?.[0] ? Object.values(ddl.rows[0]).find((v) => /CREATE/i.test(String(v))) ?? null : null;
+      f.spec = { name: p.name, database: p.database, config: cur.config ? JSON.stringify(cur.config) : "",
+        batch_interval: cur.batch_interval ?? "", max_partitions_per_batch: cur.max_partitions_per_batch ?? "",
+        max_retries_per_batch_partition: cur.max_retries_per_batch_partition ?? "", max_offsets_per_batch_partition: cur.max_offsets_per_batch_partition ?? "",
+        resource_pool: cur.resource_pool ?? "", stop_on_error: "", offsets: "", out_of_order: cur.enable_out_of_order_optimization !== false,
+        fields_terminated_by: cur.fields_terminated_by ?? "", fields_enclosed_by: cur.fields_enclosed_by ?? "", fields_escaped_by: cur.fields_escaped_by ?? "",
+        lines_terminated_by: cur.lines_terminated_by ?? "", lines_starting_by: cur.lines_starting_by ?? "" };
+      f.creds = (CRED_KEYS[cur.source_type] ?? []).map((key) => ({ key, value: "" }));
+    } catch (e) { f.error = e; }
+    f.loading = false;
+    buildForm();
+  }
+}
+function closeForm() {
+  if (state.form) { for (const c of state.form.creds) c.value = ""; }  // drop typed secrets
+  state.form = null;
+  render();
+}
+// The changes an Edit sends: only fields that differ from the loaded settings (and credentials when typed).
+function alterChanges(f) {
+  const cur = f.current ?? {}, s = f.spec, ch = {};
+  const num = (k) => { if (String(s[k] ?? "") !== String(cur[k] ?? "") && String(s[k]) !== "") ch[k] = s[k]; };
+  ["batch_interval", "max_partitions_per_batch", "max_retries_per_batch_partition"].forEach(num);
+  if (cur.source_type === "KAFKA") num("max_offsets_per_batch_partition");
+  if ((s.resource_pool ?? "") !== (cur.resource_pool ?? "") && s.resource_pool) ch.resource_pool = s.resource_pool;
+  if (s.stop_on_error) ch.stop_on_error = s.stop_on_error;
+  if (s.offsets) ch.offsets = s.offsets;
+  if (s.out_of_order !== (cur.enable_out_of_order_optimization !== false)) ch.out_of_order = s.out_of_order;
+  const curCfg = cur.config ? JSON.stringify(cur.config) : "";
+  if ((s.config ?? "").trim() !== curCfg && (s.config ?? "").trim()) ch.config = s.config;
+  if (String(cur.data_format ?? "").toUpperCase() === "CSV") {
+    for (const k of ["fields_terminated_by", "fields_enclosed_by", "fields_escaped_by", "lines_terminated_by", "lines_starting_by"]) {
+      if ((s[k] ?? "") !== (cur[k] ?? "")) ch[k] = s[k];
+    }
+  }
+  const creds = credsObject(f);
+  if (Object.keys(creds).length) ch.credentials = creds;
+  return ch;
+}
+function credsObject(f) { return Object.fromEntries(f.creds.filter((c) => c.key.trim() && c.value !== "").map((c) => [c.key.trim(), c.value])); }
+function formSpec(f) {
+  if (f.mode === "alter") return { name: f.spec.name, database: f.spec.database, changes: alterChanges(f) };
+  return { ...f.spec, credentials: credsObject(f) };
+}
+
+let previewTimer = null;
+function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(previewForm, 350); }
+async function previewForm() {
+  const f = state.form;
+  if (!f || f.loading) return;
+  if (f.mode === "alter" && /\*\*\*/.test(f.spec.config ?? "") && (f.spec.config ?? "").trim() !== (f.current?.config ? JSON.stringify(f.current.config) : "")) {
+    f.preview = null; f.previewErr = new Error("CONFIG still holds *** (hidden values): type the real values, or put CONFIG back as it was."); renderFormOut(); return;
+  }
+  try {
+    const r = await S2.callTool("pipeline_form_preview", { spec: formSpec(f), mode: f.mode });
+    if (state.form !== f) return;
+    f.preview = r.sql; f.previewErr = null;
+  } catch (e) { if (state.form !== f) return; f.preview = null; f.previewErr = e; }
+  renderFormOut();
+}
+async function applyForm() {
+  const f = state.form;
+  if (!f || f.busy) return;
+  await previewForm();
+  if (!f.preview) { S2.toast(f.previewErr?.message ?? "Fix the form first", "err"); return; }
+  const create = f.mode === "create";
+  const ok = await S2.confirmDanger({
+    title: create ? `Create pipeline ${f.spec.name} in ${f.spec.database || "the default database"}?` : `Alter pipeline ${f.spec.name}?`,
+    detail: create ? "The pipeline is created stopped: nothing loads until you start it." + (f.test ? ` Then TEST PIPELINE … LIMIT 10 runs. ${TEST_NOTE}` : "")
+      : "Each statement below runs in turn (ALTER PIPELINE commits at once). Credentials are shown as ***.",
+    sql: f.preview, confirmLabel: create ? "Create pipeline" : "Alter pipeline" });
+  if (!ok || state.form !== f) return;
+  f.busy = true; f.error = null; renderFormOut();
+  try {
+    f.result = await S2.callTool("pipeline_form_apply", { spec: formSpec(f), mode: f.mode, confirm: true, test: create && f.test });
+    for (const c of f.creds) c.value = "";  // sent once; not kept
+    S2.toast(create ? `Created ${f.spec.name}` : `Altered ${f.spec.name}`, "ok");
+    S2.updateModelContext(`The user ${create ? "created" : "altered"} the pipeline ${f.spec.database}.${f.spec.name} in the Pipeline Monitor (credentials not shown).`);
+    refresh({ silent: true });
+  } catch (e) { f.error = e; }
+  f.busy = false;
+  buildForm();
+}
+async function testCreated() {
+  const f = state.form;
+  if (!f?.result) return;
+  f.busy = true; renderFormOut();
+  try {
+    const t = await S2.callTool("test_pipeline", { pipeline_name: f.spec.name, database: f.spec.database || undefined, limit: 10 });
+    f.result = { ...f.result, test: { columns: t.columns, rows: t.rows }, test_error: null };
+  } catch (e) { f.result = { ...f.result, test: null, test_error: e.message }; }
+  f.busy = false; renderFormOut();
+}
+async function startCreated() {
+  const f = state.form;
+  if (!f?.result) return;
+  try { await S2.callTool("start_pipeline", { pipeline_name: f.spec.name, database: f.spec.database || undefined }); S2.toast(`Started ${f.spec.name}`, "ok"); closeForm(); }
+  catch (e) { S2.toast(`${f.spec.name}: ${e.message}`, "err"); }
+  refresh({ silent: true });
+}
+async function fillFromTable() {
+  const f = state.form;
+  if (!f.spec.table || !f.spec.database) { S2.toast("Fill in the database and the target table first", "err"); return; }
+  try {
+    const r = await S2.callTool("pipeline_form_columns", { database: f.spec.database, table: f.spec.table });
+    const names = r.columns.map((c) => c.name);
+    if (f.spec.format === "CSV") f.spec.columns = names.join(", ");
+    else f.spec.mapping = names.map((n) => `${n} <- ${f.spec.format === "AVRO" ? "%::" : ""}${n}`).join("\n");
+    buildForm();
+  } catch (e) { S2.toast(e.message, "err"); }
+}
+
+// One labelled field bound to f.spec[key] (escaped: \n, \t as two characters, for the CSV delimiters).
+function field(label, key, { type = "text", placeholder, hint, options, wide = false, escaped = false, rows } = {}) {
+  const f = state.form;
+  const val = escaped ? esc(f.spec[key]) : f.spec[key] ?? "";
+  const set = (v) => { f.spec[key] = escaped ? unesc(v) : v; schedulePreview(); };
+  let input;
+  if (options) {
+    input = h("select", { class: "s2-input", "data-field": key, value: String(val), onchange: (e) => { set(e.target.value); if (["source", "format"].includes(key)) onKindChange(key); } },
+      options.map(([v, t]) => h("option", { value: v }, t)));
+  } else if (type === "textarea") {
+    input = h("textarea", { "data-field": key, rows: rows ?? 3, spellcheck: "false", placeholder, value: String(val), oninput: (e) => set(e.target.value) });
+  } else if (type === "checkbox") {
+    return h("label", { class: "pf-check" }, h("input", { type: "checkbox", "data-field": key, checked: Boolean(f.spec[key]), onchange: (e) => set(e.target.checked) }), label);
+  } else {
+    input = h("input", { class: "s2-input", type, "data-field": key, placeholder, value: String(val), spellcheck: "false", autocomplete: "off", oninput: (e) => set(e.target.value) });
+  }
+  return h("label", { class: `pf-f${wide ? " wide" : ""}` }, label, input, hint ? h("span", { class: "hint" }, hint) : null);
+}
+function onKindChange(key) {
+  const f = state.form;
+  if (key === "source") {
+    f.creds = (CRED_KEYS[f.spec.source] ?? []).slice(0, 2).map((k) => ({ key: k, value: "" }));
+    f.spec.config = SOURCE_INFO[f.spec.source]?.config ?? "";
+  }
+  buildForm();
+}
+function credRows() {
+  const f = state.form;
+  const keys = CRED_KEYS[f.mode === "alter" ? f.current?.source_type : f.spec.source] ?? [];
+  return h("div", { class: "pf-f wide" },
+    h("span", {}, f.mode === "alter" ? `CREDENTIALS (leave empty to keep them${f.current?.has_credentials ? "" : "; this pipeline has none"}; typed ones replace them all)` : "CREDENTIALS (optional)"),
+    h("div", { class: "pf-cred" }, f.creds.map((c, i) => [
+      h("input", { class: "s2-input s2-mono", list: "pf-cred-keys", "aria-label": `Credential ${i + 1} key`, value: c.key, spellcheck: "false", oninput: (e) => { c.key = e.target.value; schedulePreview(); } }),
+      h("input", { class: "s2-input", type: "password", autocomplete: "new-password", "aria-label": `Credential ${i + 1} value (${c.key || "key"})`, value: c.value, "data-s2-nomask": "",
+        oninput: (e) => { c.value = e.target.value; schedulePreview(); } }),
+      h("button", { class: "s2-btn ghost", "aria-label": `Remove credential ${c.key || i + 1}`, onclick: () => { f.creds.splice(i, 1); buildForm(); schedulePreview(); } }, "✕")])),
+    h("datalist", { id: "pf-cred-keys" }, keys.map((k) => h("option", { value: k }))),
+    h("div", { class: "pf-btns" }, h("button", { class: "s2-btn ghost", onclick: () => { f.creds.push({ key: keys.find((k) => !f.creds.some((c) => c.key === k)) ?? "", value: "" }); buildForm(); } }, "+ Add credential"),
+      h("span", { class: "hint s2-faint s2-small" }, "Typed into this form only: shown as *** in the SQL, sent once when you confirm, never saved or logged.")));
+}
+function createFields() {
+  const f = state.form, s = f.spec, info = SOURCE_INFO[s.source] ?? SOURCE_INFO.S3;
+  const csv = s.format === "CSV";
+  return [
+    h("div", { class: "pf-grid" },
+      field("Pipeline name", "name", { placeholder: "sales_pipeline" }),
+      field("Database", "database", { placeholder: "SASDP" }),
+      field("Source", "source", { options: Object.entries(SOURCE_INFO).map(([k, v]) => [k, v.label]) }),
+      s.source === "LINK" ? field("Link name", "link", { placeholder: "my_s3_link" }) : null,
+      field("Location", "location", { placeholder: info.loc, wide: true })),
+    s.source !== "LINK" ? h("div", { class: "pf-grid" },
+      field("CONFIG (JSON)", "config", { type: "textarea", rows: 2, placeholder: info.config || "{}", wide: true,
+        hint: "Settings that aren't secret (region, endpoint_url, Kafka options). Secrets go in CREDENTIALS." }),
+      credRows()) : h("div", { class: "pf-note info" }, "A link holds the configuration and credentials (CREATE LINK); none are typed here."),
+    h("div", { class: "pf-sec" }, "Target and format"),
+    h("div", { class: "pf-grid" },
+      field("Target table", "table", { placeholder: "sales" }),
+      field("Format", "format", { options: [["CSV", "CSV / delimited text"], ["JSON", "JSON"], ["AVRO", "Avro"], ["PARQUET", "Parquet"]] }),
+      field("On errors", "errors", { options: ERRORS }),
+      h("div", { class: "pf-f" }, "Columns", h("button", { class: "s2-btn", title: "Read the target table's columns into the column list / mapping", onclick: fillFromTable }, "Fill from table"))),
+    csv ? h("div", { class: "pf-grid" },
+      field("Fields terminated by", "fields_terminated_by", { escaped: true, hint: "\\t for tab" }),
+      field("Enclosed by", "fields_enclosed_by", { escaped: true }),
+      field("Escaped by", "fields_escaped_by", { escaped: true }),
+      field("Lines terminated by", "lines_terminated_by", { escaped: true, hint: "\\n (LF) or \\r\\n (CRLF)" }),
+      field("Ignore header lines", "ignore_lines", { type: "number", placeholder: "0" }),
+      field("Column list (optional)", "columns", { wide: true, placeholder: "id, name, amount  (the file's column order)" }))
+      : h("div", { class: "pf-grid" },
+        s.format === "AVRO" ? field("Schema registry (optional)", "avro_registry", { placeholder: "schema-registry-host:8081", wide: true }) : null,
+        field(`${s.format} mapping`, "mapping", { type: "textarea", rows: 4, wide: true,
+          placeholder: s.format === "AVRO" ? "id <- %::id\nname <- %::customer::name" : "id <- id\nname <- customer::name\namount <- payment::amount DEFAULT 0",
+          hint: "One 'column <- path' per line; nested fields with ::" + (s.format === "AVRO" ? "; % is the record" : "") + ". Fill from table makes one." })),
+    h("div", { class: "pf-sec" }, "Options"),
+    h("div", { class: "pf-grid" },
+      field("Batch interval (ms)", "batch_interval", { type: "number", placeholder: "default" }),
+      field("Max partitions per batch", "max_partitions_per_batch", { type: "number", placeholder: "default" })),
+  ];
+}
+function alterFields() {
+  const f = state.form, cur = f.current ?? {};
+  const kafka = cur.source_type === "KAFKA", csv = String(cur.data_format ?? "").toUpperCase() === "CSV";
+  return [
+    h("div", { class: "s2-small s2-muted" }, `${cur.source_type ?? "?"} · ${cur.connection_string ?? ""} → ${cur.table ?? "?"} · ${cur.data_format ?? ""} · ${cur.state ?? ""}. `,
+      "Source, target table and format can't be altered: recreate the pipeline for those."),
+    f.ddl ? h("details", {}, h("summary", { class: "s2-small" }, "Current definition (SHOW CREATE PIPELINE; credentials masked)"), h("pre", { class: "s2-pre pf-sql" }, f.ddl)) : null,
+    h("div", { class: "pf-grid" },
+      field("Batch interval (ms)", "batch_interval", { type: "number" }),
+      field("Max partitions per batch", "max_partitions_per_batch", { type: "number" }),
+      field("Max retries per batch partition", "max_retries_per_batch_partition", { type: "number" }),
+      kafka ? field("Max offsets per batch partition", "max_offsets_per_batch_partition", { type: "number" }) : null,
+      field("Resource pool", "resource_pool", { placeholder: "default" }),
+      field("Stop on error", "stop_on_error", { options: [["", "unchanged"], ["ON", "ON"], ["OFF", "OFF"], ["NONE", "NONE (engine default)"]] }),
+      field("Offsets", "offsets", { options: [["", "unchanged"], ["EARLIEST", "EARLIEST (load everything again)"], ["LATEST", "LATEST (skip to new data)"]],
+        hint: "Stop the pipeline first; a stopped Kafka pipeline doesn't see new offsets" }),
+      h("div", { class: "pf-f" }, "Out-of-order optimization", field("enabled", "out_of_order", { type: "checkbox" }))),
+    cur.source_type !== "LINK" ? h("div", { class: "pf-grid" },
+      field("CONFIG (JSON; replaces the whole CONFIG)", "config", { type: "textarea", rows: 2, wide: true, hint: "Values shown as *** are hidden: leave CONFIG as it is, or type them all again." }),
+      credRows()) : null,
+    csv ? h("div", { class: "pf-grid" },
+      field("Fields terminated by", "fields_terminated_by", { escaped: true }),
+      field("Enclosed by", "fields_enclosed_by", { escaped: true }),
+      field("Escaped by", "fields_escaped_by", { escaped: true }),
+      field("Lines terminated by", "lines_terminated_by", { escaped: true }),
+      field("Lines starting by", "lines_starting_by", { escaped: true })) : null,
+  ];
+}
+const formOut = h("div", { class: "pf-out" });
+// replaceChildren() neither flattens arrays nor skips null (it would show "null"): this does both.
+const fillEl = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+function buildForm() {
+  const f = state.form;
+  if (!f) return;
+  const focusKey = document.activeElement?.dataset?.field;
+  const create = f.mode === "create";
+  const title = create ? "Create pipeline" : `Edit pipeline ${f.target?.database}.${f.target?.name}`;
+  fillEl(f.el, 
+    h("h2", {}, title, h("span", { class: "s2-spacer", style: { flex: "1" } }),
+      h("button", { class: "s2-btn ghost", "aria-label": "Close the pipeline form", title: "Close (typed credentials are dropped)", onclick: closeForm }, "✕")),
+    f.loading ? h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading the pipeline's settings…")
+      : f.result ? null : (create ? createFields() : alterFields()),
+    formOut);
+  f.el.setAttribute("aria-label", title);
+  f.el.setAttribute("role", "region");
+  if (focusKey) f.el.querySelector(`[data-field="${focusKey}"]`)?.focus();
+  renderFormOut();
+  if (!f.loading && !f.result) schedulePreview();
+}
+function renderFormOut() {
+  const f = state.form;
+  if (!f) return;
+  const create = f.mode === "create";
+  if (f.result) {
+    const r = f.result;
+    fillEl(formOut, 
+      h("div", { class: "pf-note info" }, `${create ? "Created" : "Altered"} ${r.database ? `${r.database}.` : ""}${r.name}: ${r.ran.length} statement(s) ran.`),
+      h("pre", { class: "s2-pre pf-sql", "aria-label": "Statements that ran" }, r.ran.join(";\n\n") + ";"),
+      r.test ? h("div", {}, h("div", { class: "pf-sec" }, "Test (sample, nothing loaded)"),
+        r.test.rows.length ? S2.dataTable(r.test.columns, r.test.rows, { maxHeight: "220px", data: true }) : h("div", { class: "s2-small s2-muted" }, "The test returned no rows.")) : null,
+      r.test_error ? h("div", {}, S2.errorBox(new Error(`Test failed: ${r.test_error}`)), h("div", { class: "pf-note" }, TEST_NOTE)) : null,
+      h("div", { class: "pf-btns" },
+        create ? h("button", { class: "s2-btn primary", disabled: f.busy, onclick: startCreated }, "Start pipeline") : null,
+        create ? h("button", { class: "s2-btn", disabled: f.busy, title: TEST_NOTE, onclick: testCreated }, f.busy ? "Testing…" : "Test again") : null,
+        h("button", { class: "s2-btn", onclick: closeForm }, "Close")));
+    return;
+  }
+  if (f.loading) { fillEl(formOut, ); return; }
+  const n = f.mode === "alter" ? Object.keys(alterChanges(f)).length : null;
+  fillEl(formOut, 
+    h("div", { class: "pf-sec" }, "SQL preview", h("span", { class: "s2-faint", style: { fontWeight: "normal" } }, " · credentials as ***; nothing has run")),
+    f.previewErr ? S2.errorBox(f.previewErr) : h("pre", { class: "s2-pre pf-sql", "aria-label": "SQL preview" }, f.preview ?? "…"),
+    f.error ? S2.errorBox(f.error) : null,
+    create ? h("label", { class: "pf-check", title: TEST_NOTE }, h("input", { type: "checkbox", checked: f.test, onchange: (e) => { f.test = e.target.checked; renderFormOut(); } }),
+      "Test it right after creating (TEST PIPELINE … LIMIT 10)") : null,
+    create && f.test ? h("div", { class: "pf-note" }, TEST_NOTE) : null,
+    h("div", { class: "pf-btns" },
+      h("button", { class: "s2-btn primary", disabled: f.busy || !f.preview || n === 0, onclick: applyForm },
+        f.busy ? "Working…" : create ? "Create…" : `Apply ${n || ""} change${n === 1 ? "" : "s"}…`),
+      h("button", { class: "s2-btn", onclick: () => S2.copy(f.preview ?? "", "SQL copied (credentials as ***)"), disabled: !f.preview }, "Copy SQL"),
+      h("button", { class: "s2-btn ghost", onclick: closeForm }, "Cancel")));
+}
+// "Create pipeline…" from the Workspace (Home, the command palette) or an Edit hand-off.
+window.addEventListener("s2:set-sql", (e) => {
+  const d = e.detail ?? {};
+  if (d.create_pipeline) openForm("create");
+  else if (d.edit_pipeline?.name) openForm("alter", { name: d.edit_pipeline.name, database: d.edit_pipeline.database });
+});
 
 function render() {
   if (!state.data) {
@@ -368,6 +728,7 @@ function render() {
   root.replaceChildren(...[
     header(),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
+    state.form?.el ?? null,
     all.length > 4 ? h("div", { class: "pm-controls" }, filterBox) : null,
     all.length === 0
       ? h("div", { class: "s2-empty" }, `No pipelines in ${state.database ?? "any database"}.`)

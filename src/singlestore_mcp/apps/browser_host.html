@@ -426,6 +426,15 @@ async function open() {
     ping().then((r) => { if (!r.ok) confirmSession(); }).catch(lost);
   }, 30000);
   status.replaceWith(frame);
+  // Ctrl+K (command palette) while the focus is on this page itself, not in the Studio's frame: the Studio opens it
+  // (the browser's own Ctrl+K, search in the address bar, stays off while the page has focus).
+  if (isStudio) {
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== "k") return;
+      e.preventDefault();
+      frame.contentWindow?.postMessage({ type: "s2-palette" }, "*");
+    }, true);
+  }
   darkQuery.addEventListener("change", () =>
     send({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: theme() } }));
 }

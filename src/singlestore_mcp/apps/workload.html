@@ -162,7 +162,8 @@ async function save() {
 
 async function remove(ev) {
   if (!state.sel) return;
-  if (!(await S2.confirmInline(ev.currentTarget, `Delete workload "${state.sel}" and its saved runs?`, "Delete"))) return;
+  if (!(await S2.confirmDanger({ title: `Delete workload "${state.sel}"?`, detail: `The workload definition and all ${runsOf(state.sel).length} saved run(s) are removed. This can't be undone.`,
+    confirmLabel: "Delete workload", typed: state.sel }))) return;
   try {
     const r = await S2.callTool("workload_delete", { name: state.sel, runs_too: true });
     state.data = { workloads: r.workloads, running: r.running, runs: r.runs };
@@ -446,6 +447,9 @@ function runPanel() {
       h("span", { class: "s2-spacer" }),
       live ? h("button", { class: "s2-btn danger", onclick: stopRun }, "Stop") : null,
       !live ? S2.askClaudeButton({ title: "Ask Claude in the chat to interpret this run", onclick: () => S2.sendPrompt(`Analyze this SingleStore workload run and suggest what to tune:\n\n${runText(r)}`) }) : null,
+      !live ? S2.exportCsvButton(`workload-${r.workload}-run`, () => ({ columns: ["Statement", "Database", "Runs", "Per minute", "Target per minute", "p50 ms", "p95 ms", "p99 ms", "Max ms", "Errors", "Queue p95 ms", "Rows avg", "SQL"],
+        rows: r.statements.map((s) => [s.name, s.database, s.count, s.per_minute, s.target_per_minute, s.p50_ms, s.p95_ms, s.p99_ms, s.max_ms, s.errors, s.wait_p95_ms, s.rows_avg, s.sql]) }),
+        { title: "Download the statements of this run as CSV" }) : null,
       !live && S2.embedded() ? h("button", { class: "s2-btn ghost", title: "Statements slower than the cluster's trace threshold (or all of them with \"Trace every query\") are in Query History, Source = Workload: " + r.workload, onclick: () => S2.openView("history") }, "Open Query History") : null),
     live ? h("div", { class: "wl-progress", "aria-label": "Progress" }, h("div", { style: { width: `${progress}%` } })) : null,
     r.error ? h("div", { class: "s2-error", style: { margin: "6px 0" } }, r.error) : null,
@@ -486,7 +490,11 @@ function runText(r) {
 function runsPanel() {
   const runs = runsOf(state.sel);
   if (!runs.length) return h("div", { class: "s2-empty" }, "No saved runs of this workload yet.");
-  return h("table", { class: "wl-t" },
+  return h("div", {}, h("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: "6px" } },
+    S2.tableActions({ name: `workload-${state.sel}-runs`, what: `the saved runs of the SingleStore workload "${state.sel}"`,
+      get: () => ({ columns: ["Started", "Label", "State", "Executions", "Per second", "p50 ms", "p95 ms", "Errors", "Connections"],
+        rows: runs.map((r) => [r.started, r.label, r.state, r.totals?.count, r.totals?.qps, r.totals?.p50_ms, r.totals?.p95_ms, r.totals?.errors, r.settings?.concurrency]) }) })),
+  h("table", { class: "wl-t" },
     h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "Label"), h("th", {}, "State"), ...["Executions", "per s", "p50", "p95", "Errors", "Conns"].map((x) => h("th", { class: "n" }, x)), h("th", {}, ""))),
     h("tbody", {}, runs.map((r) => h("tr", {},
       h("td", {}, when(r.started)), h("td", {}, r.label || h("span", { class: "s2-faint" }, "–")), h("td", {}, r.state),
@@ -497,9 +505,9 @@ function runsPanel() {
         h("button", { class: "s2-btn ghost", onclick: () => { state.tab = "run"; showRun(r.id); } }, "Open"),
         h("button", { class: "s2-btn ghost", title: "Use as the baseline in Compare", onclick: () => { state.compare.base = r.id; state.tab = "compare"; render(); } }, "Baseline"),
         h("button", { class: "s2-btn ghost danger", title: "Delete this run", onclick: async (ev) => {
-          if (!(await S2.confirmInline(ev.currentTarget, "Delete this run?", "Delete"))) return;
+          if (!(await S2.confirmDanger({ title: "Delete this run?", detail: `Run ${r.label || r.id} of workload "${r.workload ?? state.sel}" (started ${when(r.started)}) and its results are removed from this PC. This can't be undone.`, confirmLabel: "Delete run" }))) return;
           try { const x = await S2.callTool("workload_delete_run", { run_id: r.id }); state.data = { workloads: x.workloads, running: x.running, runs: x.runs }; if (state.runId === r.id) { state.runId = null; state.run = null; } render(); }
-          catch (e) { S2.toast(e.message, "err"); } } }, "🗑"))))));
+          catch (e) { S2.toast(e.message, "err"); } } }, "🗑")))))));
 }
 
 function comparePanel() {
@@ -522,6 +530,9 @@ function comparePanel() {
         kpi("per second", `${fmt.number(res.totals.base_qps, 1)} → ${fmt.number(res.totals.new_qps, 1)}`),
         kpi("errors", `${fmt.number(res.totals.base_errors)} → ${fmt.number(res.totals.new_errors)}`)),
       res.notes.map((n) => h("div", { class: "s2-small s2-faint" }, n)),
+      h("div", { style: { display: "flex", justifyContent: "flex-end" } }, S2.exportCsvButton(`workload-${state.sel}-compare`, () => ({
+        columns: ["Statement", "p50 before ms", "p50 after ms", "p50 change %", "p95 before ms", "p95 after ms", "p95 change %", "Speed-up", "Errors before", "Errors after", "SQL changed"],
+        rows: res.statements.map((s) => [s.name, s.base_p50_ms, s.new_p50_ms, s.p50_change_pct, s.base_p95_ms, s.new_p95_ms, s.p95_change_pct, s.speedup, s.base_errors, s.new_errors, !!s.sql_changed]) }))),
       h("div", { class: "wl-charts" }, h("div", {}, h("h3", {}, "p95 latency per statement (ms)"),
         chart(["statement", "before", "after"], res.statements.map((s) => ({ statement: s.name, before: s.base_p95_ms, after: s.new_p95_ms })), { type: "bar", x: "statement", ys: ["before", "after"] }))),
       h("table", { class: "wl-t" },

@@ -48,8 +48,11 @@ def tool(**kwargs: Any):
     return decorator
 
 
-_CREATE_PIPELINE_RE = re.compile(r"^\s*CREATE\s+(OR\s+REPLACE\s+)?PIPELINE\b", re.IGNORECASE)
-_ALTER_PIPELINE_RE = re.compile(r"^\s*ALTER\s+PIPELINE\b", re.IGNORECASE)
+# A leading /* … */ comment is allowed: the Pipeline Monitor's form marks its statements "/* s2-pipeline-form */" so the
+# query history store leaves them (and the credentials in them) out.
+_LEADING_COMMENTS = r"^\s*(?:/\*.*?\*/\s*)*"
+_CREATE_PIPELINE_RE = re.compile(_LEADING_COMMENTS + r"CREATE\s+(OR\s+REPLACE\s+)?(AGGREGATOR\s+)?PIPELINE\b", re.IGNORECASE | re.DOTALL)
+_ALTER_PIPELINE_RE = re.compile(_LEADING_COMMENTS + r"ALTER\s+PIPELINE\b", re.IGNORECASE | re.DOTALL)
 _DEFAULT_MAX_ROWS = 200
 
 
