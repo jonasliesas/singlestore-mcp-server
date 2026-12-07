@@ -147,7 +147,7 @@
 <script type="module">
 const { h, fmt } = S2;
 const root = document.getElementById("root");
-const REFRESH_MS = 5000;
+let REFRESH_MS = 5000;  // Settings → Monitoring → Cluster Monitor refresh (refresh_s in every result)
 
 const state = {
   data: null, error: null, loading: false,
@@ -1508,6 +1508,8 @@ function trackFinished(prev, now) {
 }
 
 function accept(data) {
+  const ms = Number(data.refresh_s) > 0 ? Number(data.refresh_s) * 1000 : REFRESH_MS;
+  if (ms !== REFRESH_MS) { REFRESH_MS = ms; if (state.auto) setAuto(true); }
   if (data.saved) state.saved = new Set(data.saved);
   const done = trackFinished(state.data?.all?.queries, data.queries);
   data.all = { queries: data.queries, recent: data.recent ?? [], finished: done };

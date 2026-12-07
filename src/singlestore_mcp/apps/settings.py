@@ -32,6 +32,7 @@ _APPLIES = {
     "next_run": "applies to the next run",
     "new_tabs": "applies to new tabs",
     "view_open": "applies when the view opens next",
+    "next_refresh": "applies at the open view's next refresh",
     "restart": "applies after a restart",
 }
 

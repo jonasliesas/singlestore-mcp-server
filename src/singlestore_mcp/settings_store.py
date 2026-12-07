@@ -122,9 +122,8 @@ SPECS: tuple[Spec, ...] = (
          "Check the alert rules in the background (the rules themselves are set in the Alerts view).",
          "bool", True, env="SINGLESTORE_MCP_ALERTS", env_parse=_env_bool),
     Spec("monitoring.cluster_refresh_s", "monitoring", "Cluster Monitor refresh",
-         "How often the Cluster Monitor's overview refreshes while it is open. (Not wired into the Cluster Monitor "
-         "yet: it still refreshes every 5 s.)",
-         "int", 5, lo=2, hi=300, unit="s", applies="view_open"),
+         "How often the Cluster Monitor refreshes while it is open (with Auto-refresh on).",
+         "int", 5, lo=2, hi=300, unit="s", applies="next_refresh"),
     Spec("monitoring.metrics_interval_s", "monitoring", "Metrics sample interval",
          "How often this Studio samples cluster metrics (CPU, memory, disk) for the Cluster Monitor's history.",
          "int", 60, lo=15, hi=300, unit="s", env="SINGLESTORE_MCP_METRICS_INTERVAL"),
@@ -376,8 +375,8 @@ def statement_timeout_s() -> float | None:
 
 
 def cluster_refresh_s() -> int:
-    """The Cluster Monitor overview's refresh interval (seconds). Read by nobody yet: the Cluster Monitor view is
-    changed separately (its REFRESH_MS is still fixed at 5 s)."""
+    """The Cluster Monitor's refresh interval (seconds): sent as ``refresh_s`` in every Cluster Monitor result, so a
+    change applies at the open view's next refresh."""
     return int(get("monitoring.cluster_refresh_s"))
 
 

@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 from mcp.types import CallToolResult, ToolAnnotations
 
-from .. import history_store, saved_sql
+from .. import history_store, saved_sql, settings_store
 from ..db import db
 from ._core import APP_ONLY, apps, jsonable_rows, register_app, tool_result, with_browser_link
 
@@ -376,6 +376,7 @@ def cluster_monitor(tab: Literal["overview", "health", "queries", "memory", "dis
     """
     data = collect()
     data["tab"] = tab
+    data["refresh_s"] = settings_store.cluster_refresh_s()
     summary = with_browser_link(_summary(data), data, "cluster_monitor", {"tab": tab} if tab != "overview" else {})
     return tool_result(summary, _model_slice(data))
 
@@ -406,6 +407,7 @@ def cluster_monitor_data(include_internal: bool = False) -> CallToolResult:
     data = collect(include_internal)
     data["history"] = history()
     data["history_seconds"] = _HISTORY_SECONDS
+    data["refresh_s"] = settings_store.cluster_refresh_s()
     return tool_result(_summary(data), data)
 
 
