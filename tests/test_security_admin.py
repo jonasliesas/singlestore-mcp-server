@@ -555,15 +555,204 @@ class TestRequireSsl:
                   {"GRANTEE": BOB, "PRIVILEGE_TYPE": "SELECT", "IS_GRANTABLE": "NO"}]
         results = [users, uprivs, [], [], [], [], [], [], [], [], [], [], {"user": "bob", "host": "%"}, [], [],
                    [{"cpu_mode": "SOFT", "transfer_mode": None, "sync_permissions": "ON"}],
-                   [{"Variable_name": "Ssl_cipher", "Value": ""}]]
+                   [{"Variable_name": "Ssl_cipher", "Value": ""}],
+                   [{"name": "jwks_endpoint", "value": "https://idp.example/keys"}, {"name": "jwks_username_field", "value": "upn"}]]
         monkeypatch.setattr(adm.db, "parallel", lambda *calls: results)
         c = adm.load_context()
         assert c["ssl"] == {BOB} and c["global"][BOB] == {"SELECT"} and c["my_tls"] is False
+        assert c["auth_vars"] == {"jwks_endpoint": "https://idp.example/keys", "jwks_username_field": "upn"}
         assert c["users"][BOB]["status"] == "OPEN"
         assert stmts(adm.build(c, {"action": "revoke_all", "user": "bob"})) == ["REVOKE SELECT ON *.* FROM 'bob'@'%';"]
 
 
-VIEW_CTX = {"columns": {("SASDP", "CARS"): ["Make", "Model", "MSRP"]}, "objects": {"SASDP": {"CARS", "CARS_old"}}}
+# ============================================================================= authentication and copy user (offline)
+
+JWKS = {"jwks_endpoint": "https://login.example/keys", "jwks_username_field": "upn", "jwks_require_audience": "",
+        "jwt_auth_config_file": None, "gssapi_keytab_path": None, "gssapi_principal_name": None}
+EMAIL = "jonas.lie-nielsen@sas.com"
+
+
+class TestAuthentication:
+    def test_jwt_user_with_email_name(self) -> None:
+        p = adm.build(ctx(auth_vars=JWKS), {"action": "create_user", "user": EMAIL, "auth": "jwt"}, password=None)
+        assert stmts(p) == [f"CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL;"]
+        assert p["statements"][0]["params"] is None and not p["blockers"]
+        assert any("JWT is set up" in w and "jwks_username_field = upn" in w for w in p["warnings"])
+        assert any("case-sensitive" in w for w in p["warnings"])
+        # '@' and '.' sit inside the quoted user name; the host is a separate literal.
+        assert adm.account("o'neil@sas.com", "%") == "'o''neil@sas.com'@'%'"
+
+    def test_jwt_requires_ssl_pool_and_long_names(self) -> None:
+        p = adm.build(ctx(auth_vars=JWKS), {"action": "create_user", "user": EMAIL, "auth": "jwt", "require": "NONE"})
+        assert any("REQUIRE SSL" in b for b in p["blockers"])
+        p = adm.build(ctx(auth_vars=JWKS), {"action": "create_user", "user": EMAIL, "auth": "JWT", "default_pool": "etl",
+                                           "require": "ssl"})
+        assert stmts(p) == [f"CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt WITH DEFAULT RESOURCE POOL = etl REQUIRE SSL;"]
+        long = "a" * 300 + "@example.com"
+        assert adm.build(ctx(), {"action": "create_user", "user": long, "auth": "jwt"})["statements"]
+        with pytest.raises(adm.ChangeError, match="longer than 320"):
+            adm.build(ctx(), {"action": "create_user", "user": "a" * 321, "auth": "jwt"})
+        with pytest.raises(adm.ChangeError, match="longer than 32"):
+            adm.build(ctx(), {"action": "create_user", "user": EMAIL + "-and-more-text", "auth": "password"}, password="x" * 12)
+
+    def test_jwt_setup_missing_or_unreadable(self) -> None:
+        p = adm.build(ctx(auth_vars={"jwks_endpoint": "", "jwt_auth_config_file": None}),
+                      {"action": "create_user", "user": EMAIL, "auth": "jwt"})
+        assert any("JWT isn't set up" in w and "never changes engine variables" in w for w in p["warnings"])
+        assert not p["blockers"]  # a script can be prepared before the cluster is set up
+        p = adm.build(ctx(), {"action": "create_user", "user": EMAIL, "auth": "jwt"})  # no auth_vars read
+        assert any("Couldn't read the engine variables" in w for w in p["warnings"])
+
+    def test_jwt_takes_no_password(self) -> None:
+        p = adm.build(ctx(auth_vars=JWKS), {"action": "create_user", "user": EMAIL, "auth": "jwt"}, password="ignored-pw-123")
+        assert "ignored-pw-123" not in repr(p) and p["statements"][0]["params"] is None
+        assert not any("Enter a password" in b for b in p["blockers"])
+
+    def test_kerberos(self) -> None:
+        p = adm.build(ctx(auth_vars=JWKS), {"action": "create_user", "user": "user1", "auth": "kerberos",
+                                           "auth_string": "user1@EXAMPLE.COM"})
+        assert stmts(p) == ["CREATE USER 'user1'@'%' IDENTIFIED WITH authentication_gss AS 'user1@EXAMPLE.COM';"]
+        assert any("Kerberos isn't set up" in w for w in p["warnings"])
+        r = adm.build(ctx(), {"action": "create_user", "user": "user1", "auth": "kerberos", "auth_string": "/^user1@EXAMPLE\\.COM$"})
+        assert stmts(r) == ["CREATE USER 'user1'@'%' IDENTIFIED WITH authentication_gss AS '/^user1@EXAMPLE\\\\.COM$';"]
+        with pytest.raises(adm.ChangeError, match="Kerberos principal"):
+            adm.build(ctx(), {"action": "create_user", "user": "user1", "auth": "kerberos"})
+
+    def test_pam_and_saml(self) -> None:
+        p = adm.build(ctx(), {"action": "create_user", "user": "pamuser", "auth": "pam", "auth_string": "sshd"})
+        assert stmts(p) == ["CREATE USER 'pamuser'@'%' IDENTIFIED WITH authentication_pam AS 'sshd';"]
+        assert any("clear text" in w and "strongly recommended" in w for w in p["warnings"])
+        s = adm.build(ctx(), {"action": "create_user", "user": "pamuser", "auth": "pam", "auth_string": "sshd", "require": "SSL"})
+        assert stmts(s)[0].endswith("AS 'sshd' REQUIRE SSL;") and not any("REQUIRE SSL is strongly" in w for w in s["warnings"])
+        m = adm.build(ctx(auth_vars={"saml_use_nameid": "OFF"}), {"action": "create_user", "user": "johndoe", "auth": "saml"})
+        assert stmts(m) == ["CREATE USER 'johndoe'@'%' IDENTIFIED WITH authentication_saml;"]
+        assert any("SAML isn't set up" in w for w in m["warnings"])
+        with pytest.raises(adm.ChangeError, match="Unknown authentication"):
+            adm.build(ctx(), {"action": "create_user", "user": "x", "auth": "ldap"})
+
+    def test_plan_script_and_apply_jwt(self, offline: pytest.MonkeyPatch) -> None:
+        offline.setattr(adm, "load_context", lambda: ctx(auth_vars=JWKS))
+        a = {"action": "create_user", "user": EMAIL, "auth": "jwt"}
+        p = adm.plan(a)
+        assert p["statements"] == [f"CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL;"] and not p["blockers"]
+        out = adm.script([a])
+        assert "<set password>" not in out["script"] and "Replace '<set password>'" not in out["script"]
+        assert f"CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL;" in out["script"]
+        ran: list[Any] = []
+        offline.setattr(adm.db, "execute", lambda sql, params=None, **k: ran.append((sql, params)))
+        adm.apply(a, confirm=True, password="")
+        assert ran == [(f"/* s2-security-change */ CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL", None)]
+
+    def test_capabilities_list_methods_and_setup(self) -> None:
+        cap = adm.capabilities(ctx(auth_vars=JWKS))
+        by = {m["auth"]: m for m in cap["auth_methods"]}
+        assert list(by) == ["password", "jwt", "kerberos", "pam", "saml"]
+        assert by["jwt"]["setup"]["ready"] is True and by["jwt"]["setup"]["variables"]["jwks_endpoint"] == JWKS["jwks_endpoint"]
+        assert by["kerberos"]["setup"]["ready"] is False and by["pam"]["setup"]["ready"] is None
+        assert by["kerberos"]["as"] and by["jwt"]["max_len"] == 320
+        # key / certificate settings show only as set or not
+        cap = adm.capabilities(ctx(auth_vars={**JWKS, "jwks_ssl_ca_certificate": "/etc/ca.pem"}))
+        jwt = next(m for m in cap["auth_methods"] if m["auth"] == "jwt")
+        assert jwt["setup"]["variables"]["jwks_ssl_ca_certificate"] == "(set)"
+
+
+def copy_ctx(**over: Any) -> dict[str, Any]:
+    """bob: SELECT/INSERT on SASDP.* with the grant option, UPDATE on SASDP.CARS and SELECT on a column view, group
+    analysts, default pool etl and usage of it, REQUIRE SSL, a failed-login lockout."""
+    c = ctx(**over)
+    c["schema"] = {BOB: {"SASDP": {"SELECT", "INSERT", "GRANT OPTION"}}}
+    c["table"] = {BOB: {("SASDP", "CARS"): {"UPDATE"}, ("SASDP", "CARS_cols"): {"SELECT"}}}
+    c["ssl"] = {BOB}
+    c["users"][BOB].update(failed_login_attempts=3, password_lock_time=60, status="LOCKED")
+    return c
+
+
+COPY = {"action": "copy_user", "source_user": "bob", "source_host": "%", "user": "zz_test_c"}
+
+
+class TestCopyUser:
+    def test_statements(self) -> None:
+        pw = "C0py'pw%" + secrets.token_hex(4)
+        p = adm.build(copy_ctx(), COPY, password=pw)
+        assert stmts(p) == [
+            "CREATE USER 'zz_test_c'@'%' IDENTIFIED BY '********' WITH DEFAULT RESOURCE POOL = etl "
+            "FAILED_LOGIN_ATTEMPTS = 3 PASSWORD_LOCK_TIME = 60 REQUIRE SSL;",
+            "GRANT INSERT, SELECT ON `SASDP`.* TO 'zz_test_c'@'%' WITH GRANT OPTION;",
+            "GRANT UPDATE ON `SASDP`.`CARS` TO 'zz_test_c'@'%';",
+            "GRANT SELECT ON `SASDP`.`CARS_cols` TO 'zz_test_c'@'%';",
+            "GRANT GROUP 'analysts' TO 'zz_test_c'@'%';",
+            "GRANT USAGE ON RESOURCE POOL `etl` TO 'zz_test_c'@'%';",
+        ]
+        # The password: only the new user's own, bound to CREATE USER; nothing of the source's is read.
+        assert p["statements"][0]["params"] == (pw,) and all(s["params"] is None for s in p["statements"][1:])
+        assert pw not in repr(adm.public(p))
+        w = " ".join(p["warnings"])
+        assert p["warnings"][0].startswith("Same rights as bob@%") and "Not copied: the password" in w
+        assert "bob@% is locked; the new user isn't" in w and "WITH GRANT OPTION is copied" in w
+        assert "You don't hold these yourself" in w and "INSERT on `SASDP`.*" in w  # admin has only SELECT globally
+        assert "Runs as 6 statements" in w
+        assert not p["blockers"] and not p["confirm"]["typed"]
+
+    def test_jwt_copy_and_overrides(self) -> None:
+        p = adm.build(copy_ctx(auth_vars=JWKS), {**COPY, "user": EMAIL, "auth": "jwt", "default_pool": "default_pool"})
+        assert stmts(p)[0] == (f"CREATE USER '{EMAIL}'@'%' IDENTIFIED WITH authentication_jwt WITH DEFAULT RESOURCE POOL = "
+                               "default_pool FAILED_LOGIN_ATTEMPTS = 3 PASSWORD_LOCK_TIME = 60 REQUIRE SSL;")
+        assert p["statements"][0]["params"] is None
+        assert stmts(p)[1] == f"GRANT INSERT, SELECT ON `SASDP`.* TO '{EMAIL}'@'%' WITH GRANT OPTION;"
+
+    def test_blockers_and_errors(self) -> None:
+        p = adm.build(copy_ctx(), {**COPY, "user": "ann", "host": "10.0.0.%"}, password="x" * 12)
+        assert any("already exists" in b for b in p["blockers"])
+        with pytest.raises(adm.ChangeError, match="No user ghost@% to copy"):
+            adm.build(copy_ctx(), {**COPY, "source_user": "ghost"}, password="x" * 12)
+        assert any("Enter a password" in b for b in adm.build(copy_ctx(), COPY, password="")["blockers"])
+
+    def test_copying_an_admin_needs_the_typed_name(self) -> None:
+        p = adm.build(ctx(), {**COPY, "source_user": "admin"}, password="x" * 12)
+        assert stmts(p)[1] == ("GRANT CREATE POOL, CREATE USER, DROP POOL, SELECT ON *.* TO 'zz_test_c'@'%' WITH GRANT OPTION;")
+        assert p["confirm"]["typed"] and p["confirm"]["phrase"] == "zz_test_c"
+        assert any("becomes one too" in w for w in p["warnings"])
+        assert not any("You don't hold" in w for w in p["warnings"])  # the admin holds all of it itself
+
+    def test_user_without_anything(self) -> None:
+        p = adm.build(ctx(), {**COPY, "source_user": "ann", "source_host": "10.0.0.%"}, password="x" * 12)
+        assert len(stmts(p)) == 2 and stmts(p)[1].startswith("GRANT CREATE USER ON *.*")
+        c = ctx()
+        c["global"][ANN] = {"USAGE"}
+        c["grantable"][ANN] = False
+        p = adm.build(c, {**COPY, "source_user": "ann", "source_host": "10.0.0.%"}, password="x" * 12)
+        assert stmts(p) == ["CREATE USER 'zz_test_c'@'%' IDENTIFIED BY '********';"]
+        assert "no direct privileges; no groups" in p["warnings"][0]
+
+    def test_allowed_needs_each_capability(self, offline: pytest.MonkeyPatch) -> None:
+        offline.setattr(adm, "load_context", lambda: copy_ctx(me={"user": "bob", "host": "%"}, my_grants=["GRANT USAGE ON *.* TO 'bob'@'%'"]))
+        p = adm.plan({**COPY, "password": "never-in-a-plan"})
+        assert "never-in-a-plan" not in repr(p)
+        assert p["allowed"]["ok"] is False
+        assert "CREATE USER" in p["allowed"]["reason"] and "grant option" in p["allowed"]["reason"]
+        assert "GRANT privilege" in p["allowed"]["reason"]  # the groups
+        with pytest.raises(adm.ChangeError, match="Not allowed"):
+            adm.apply(COPY, confirm=True, password="x" * 12)
+
+    def test_script_and_basket(self, offline: pytest.MonkeyPatch) -> None:
+        offline.setattr(adm, "load_context", lambda: copy_ctx())
+        out = adm.script([{"action": "grant_group", "group": "nobody", "user": "zz_test_c"}, COPY])
+        assert [i["action"] for i in out["items"]] == ["copy_user", "grant_group"]
+        sql = [line for line in out["script"].splitlines() if line and not line.startswith("--")]
+        assert sql[0].startswith("CREATE USER 'zz_test_c'@'%' IDENTIFIED BY '<set password>' WITH DEFAULT RESOURCE POOL = etl")
+        assert sql[-1] == "GRANT GROUP 'nobody' TO 'zz_test_c'@'%';" and len(sql) == 7
+        assert "-- WARNING: CREATE USER has the placeholder" in out["script"]
+        # The copy is in the basket: a change for the new user can be planned (it can't run before the copy).
+        p = adm.plan({"action": "grant_group", "group": "nobody", "user": "zz_test_c"}, pending=[COPY])
+        assert p["needs_script"]
+        # The copied group is known to later checks: adding it again is blocked.
+        with pytest.raises(adm.ChangeError, match="already in group analysts"):
+            adm.script([COPY, {"action": "grant_group", "group": "analysts", "user": "zz_test_c"}])
+        jwt = adm.script([{**COPY, "user": EMAIL, "auth": "jwt"}])
+        assert "<set password>" not in jwt["script"]
+
+
+VIEW_CTX = {"columns":{("SASDP", "CARS"): ["Make", "Model", "MSRP"]}, "objects": {"SASDP": {"CARS", "CARS_old"}}}
 
 
 class TestColumnGrants:

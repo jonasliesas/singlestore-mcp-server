@@ -54,6 +54,20 @@ with zz_test_ users and views):
   page says whether grants on a view are removed with it (MySQL keeps them, and they would apply again to a new view
   with the same name), so the plan revokes every grant on the view first (users: TABLE_PRIVILEGES, roles:
   ROLE_PRIVILEGES), then drops it: the grants it lists really go with the view.
+
+Authentication and "copy user" (CREATE USER, "Authenticate via JWT", PAM, Kerberos and SAML pages of the 9.0 docs; not run
+on the cluster from here):
+- ``create_user`` / ``copy_user`` take ``auth``: password (``IDENTIFIED BY``, the default), jwt (``IDENTIFIED WITH
+  authentication_jwt``, REQUIRE SSL mandatory, names up to 320 characters, e.g. an email), kerberos (``IDENTIFIED WITH
+  authentication_gss AS '<SPN>'``), pam (``IDENTIFIED WITH authentication_pam AS '<PAM service>'``) and saml (``IDENTIFIED
+  WITH authentication_saml``). SHOW GRANTS of a JWT user on 9.0.40 reads ``... IDENTIFIED WITH authentication_jwt REQUIRE
+  SSL``; USERS.TYPE is JWT. The jwks_* / gssapi_* / saml_* engine variables are only read, to say whether the cluster is set
+  up for the method.
+- ``copy_user``: CREATE USER for the new account, then the source user's direct grants (USER_ / SCHEMA_ / TABLE_PRIVILEGES,
+  one GRANT per object, WITH GRANT OPTION where it has it), GRANT GROUP for its groups (its roles come with them), GRANT
+  USAGE ON RESOURCE POOL, and its default pool / REQUIRE SSL / failed-login lockout in CREATE USER. The password is never
+  read or copied. 9.0 has no column-level privileges (see above): columns given through a view are SELECT on the view, a
+  table grant, and so copied with the table grants.
 """
 
 from __future__ import annotations
@@ -114,9 +128,11 @@ ACTIONS = {
     "change_password": "Change password", "lock_user": "Lock account", "unlock_user": "Unlock account",
     "set_login_policy": "Failed-login lockout", "set_require": "Require TLS (SSL)",
     "grant_view": "Grant columns (through a view)", "drop_view": "Drop view",
+    "copy_user": "Copy user (same rights)",
 }
-# Actions that take a password (sent as a bound parameter; a script gets SCRIPT_PASSWORD instead).
-PASSWORD_ACTIONS = {"create_user", "change_password"}
+# Actions that take a password (sent as a bound parameter; a script gets SCRIPT_PASSWORD instead). create_user and
+# copy_user only with auth "password" (the default).
+PASSWORD_ACTIONS = {"create_user", "change_password", "copy_user"}
 REQUIRE = ("SSL", "NONE")
 INT_MAX = 2147483647  # USERS.EFFECTIVE_FAILED_LOGIN_ATTEMPTS / EFFECTIVE_PASSWORD_LOCK_TIME are INT
 
@@ -130,6 +146,42 @@ DOCS = {
     "drop_view": f"{_D}/data-definition-language-ddl/drop-view/",
     "revoke": f"{_D}/security-management-commands/revoke/",
 }
+
+# CREATE USER authentication, as the 9.0 docs give it. CREATE USER: ``IDENTIFIED BY 'password'`` or ``IDENTIFIED WITH
+# {authentication_gss | authentication_pam | authentication_saml}`` (gss: ``AS 'kerberos-spn'``, pam: ``AS 'auth-string'``);
+# "Authenticate via JWT": ``CREATE USER 'email@example.com'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL`` (REQUIRE
+# SSL is mandatory; names up to 320 characters). No LDAP plugin is documented (LDAP only through a PAM service on the
+# nodes, outside SingleStore). The engine variables are read-only here: never changed.
+_A = "https://docs.singlestore.com/db/v9.0/security/authentication"
+AUTH_METHODS: dict[str, dict[str, Any]] = {
+    "password": {"label": "Password", "plugin": None, "as": None, "tls": None, "max_len": 32,
+                 "docs": f"{_D}/security-management-commands/create-user/",
+                 "note": "Signs in with a password (IDENTIFIED BY)."},
+    "jwt": {"label": "JWT token", "plugin": "authentication_jwt", "as": None, "tls": "required", "max_len": 320,
+            "docs": f"{_A}/authenticate-via-jwt/",
+            "note": "Signs in with a JWT from the identity provider (the token is the password; no password is set). REQUIRE SSL "
+                    "is mandatory. The user name must match the token's user name claim exactly (case-sensitive), e.g. "
+                    "the email address. The cluster needs jwks_endpoint (the JWKS URL); jwks_username_field picks the claim "
+                    "(else usernameFrom / username / sub), jwks_require_audience checks aud."},
+    "kerberos": {"label": "Kerberos (GSSAPI)", "plugin": "authentication_gss", "tls": None, "max_len": 32,
+                 "as": "Kerberos principal (SPN)", "as_hint": "user1@EXAMPLE.COM (a regular expression starts with /)",
+                 "docs": f"{_A}/kerberos-authentication/configuring-singlestore-for-kerberos-authentication/",
+                 "note": "Signs in with a Kerberos ticket for the principal given in AS. Each node needs gssapi-keytab-path and "
+                         "gssapi-principal-name in memsql.cnf (not SET GLOBAL)."},
+    "pam": {"label": "PAM", "plugin": "authentication_pam", "tls": "recommended", "max_len": 32,
+            "as": "PAM service name", "as_hint": "the service in /etc/pam.d/ on the nodes, e.g. sshd",
+            "docs": f"{_A}/pam-authentication/",
+            "note": "Checks the password with the PAM service given in AS (/etc/pam.d/<service> on every node). The client "
+                    "sends the password in clear text (cleartext plugin), so TLS is strongly recommended. LDAP or Active "
+                    "Directory works only through a PAM service the nodes' admin configured for it."},
+    "saml": {"label": "SAML 2.0", "plugin": "authentication_saml", "as": None, "tls": "recommended", "max_len": 32,
+             "docs": f"{_A}/saml-authentication/creating-a-new-user/",
+             "note": "Signs in with a Base64-encoded SAML response as the password (cleartext plugin). The aggregators need "
+                     "the saml_* variables in memsql.cnf (saml_use_NameID or saml_user_name_attribute, saml_x509_certificate "
+                     "for signed assertions) and a restart."},
+}
+AUTH_VAR_PREFIXES = ("jwks", "jwt", "gssapi", "saml")
+_PRIV_NAME = re.compile(r"^[A-Z][A-Z_ ]*$")
 
 _PW = "\x00password\x00"  # where the password goes; names can't hold control characters
 _POOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -263,7 +315,7 @@ def _my_grants() -> list[str]:
 def load_context() -> dict[str, Any]:
     """Everything the checks need, in one parallel batch (each read soft: a missing view gives {"error"})."""
     (users, uprivs, sprivs, tprivs, ug, gr, roles, groups, rp, pools, poolprivs, dbs, me, grants, my_roles, gvars,
-     tls) = db.parallel(
+     tls, auth_vars) = db.parallel(
         _soft(lambda: _q(f"SELECT USER, HOST, TYPE, CONNECTIONS, DEFAULT_RESOURCE_POOL, ACCOUNT_STATUS,"
                          f" EFFECTIVE_FAILED_LOGIN_ATTEMPTS, EFFECTIVE_PASSWORD_LOCK_TIME FROM {IS}.USERS WHERE IS_DELETED = 0")),
         _soft(lambda: _q(f"SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM {IS}.USER_PRIVILEGES")),
@@ -283,6 +335,8 @@ def load_context() -> dict[str, Any]:
         _soft(lambda: _q("SELECT @@resource_governor_cpu_limit_mode AS cpu_mode, @@privilege_transfer_mode AS transfer_mode,"
                          " @@sync_permissions AS sync_permissions")),
         _soft(lambda: _q("SHOW SESSION STATUS LIKE 'Ssl_cipher'")),
+        _soft(lambda: _q("SELECT LOWER(VARIABLE_NAME) AS name, VARIABLE_VALUE AS value FROM information_schema.GLOBAL_VARIABLES"
+                         " WHERE " + " OR ".join(f"LOWER(VARIABLE_NAME) LIKE '{p}%'" for p in AUTH_VAR_PREFIXES))),
     )
     gv = (_rows(gvars) or [{}])[0]
     cipher = next((r.get("Value") for r in _rows(tls)), None)
@@ -311,6 +365,8 @@ def load_context() -> dict[str, Any]:
         "my_roles": {r["ROLE"] for r in _rows(my_roles)},
         "cpu_mode": str(gv.get("cpu_mode") or "SOFT").upper(),
         "transfer_mode": gv.get("transfer_mode"),
+        # The engine variables JWT / Kerberos / SAML logins need (read-only; None = couldn't be read)
+        "auth_vars": {str(r["name"]).lower(): r["value"] for r in auth_vars} if isinstance(auth_vars, list) else None,
     }
     for r in _rows(uprivs):
         p = str(r["PRIVILEGE_TYPE"]).upper()
@@ -395,6 +451,9 @@ def capabilities(ctx: dict[str, Any]) -> dict[str, Any]:
         "builtin_pools": sorted(BUILTIN_POOLS),
         "admins": sorted(admins(ctx)),
         "tls": ctx.get("my_tls"), "docs": DOCS,
+        "auth_methods": [{"auth": k, "label": m["label"], "as": m["as"], "as_hint": m.get("as_hint"), "tls": m["tls"],
+                          "max_len": m["max_len"], "docs": m["docs"], "note": m["note"], "setup": auth_setup(ctx, k)}
+                         for k, m in AUTH_METHODS.items()],
         "pick": {  # for the pickers
         "users": sorted(({"user": u["user"], "host": u["host"], "default_pool": u["default_pool"],
                           "admin": g in admins(ctx), "me": g == me_g, "type": u.get("type"), "status": u.get("status"),
@@ -416,6 +475,7 @@ _ACTION_CAP = {
     "alter_pool": "alter_pool", "drop_pool": "drop_pool", "set_default_pool": "alter_user", "grant_pool": "pool_grants",
     "revoke_pool": "pool_grants", "change_password": "alter_user", "lock_user": "alter_user", "unlock_user": "alter_user",
     "set_login_policy": "alter_user", "set_require": "alter_user", "grant_view": "grants", "drop_view": "grants",
+    "copy_user": "users",  # + grants / roles / pool_grants for what it copies (see _copy_allowed)
 }
 
 
@@ -530,8 +590,9 @@ def _stmt(sql: str, password: str | None = None) -> dict[str, Any]:
     return {"display": display + ";", "sql": run, "params": (password,)}
 
 
-def _user_target(ctx: dict[str, Any], action: dict[str, Any], must_exist: bool = True) -> tuple[str, str, str]:
-    user = _name(action.get("user"), "user", 320 if must_exist else 32)
+def _user_target(ctx: dict[str, Any], action: dict[str, Any], must_exist: bool = True,
+                 max_len: int | None = None) -> tuple[str, str, str]:
+    user = _name(action.get("user"), "user", max_len or (320 if must_exist else 32))
     host = _name(action.get("host") if action.get("host") is not None else "%", "host", 255)
     g = sec.grantee(user, host)
     if must_exist and ctx["users_readable"] and g not in ctx["users"]:
@@ -676,6 +737,190 @@ def _has_select(ctx: dict[str, Any], action: dict[str, Any], g: str | None, data
     return None
 
 
+# ----------------------------------------------------------------------------- authentication (CREATE USER)
+
+_AUTH_VARS = {
+    "jwt": ("jwks_endpoint", "jwks_username_field", "jwks_require_audience", "jwks_update_interval", "jwks_ssl_ca_certificate",
+            "jwt_auth_config_file"),
+    "kerberos": ("gssapi_keytab_path", "gssapi_principal_name"),
+    "saml": ("saml_use_nameid", "saml_user_name_attribute", "saml_x509_certificate", "saml_private_decryption_key",
+             "saml_require_signature_validation", "saml_require_encryption", "saml_assertion_audience", "saml_message_recipient"),
+}
+
+
+def _shown(name: str, value: Any) -> str:
+    """An engine variable as the page shows it: key / certificate settings only as set or not set."""
+    if value in (None, ""):
+        return "(empty)"
+    if "key" in name or "certificate" in name:
+        return "(set)"
+    return str(value)
+
+
+def auth_setup(ctx: dict[str, Any], auth: str) -> dict[str, Any]:
+    """Is the cluster set up for this way of signing in? From the engine variables (read-only; never changed here).
+    ``ready`` is None when it can't be told through SQL."""
+    names = _AUTH_VARS.get(auth, ())
+    av = ctx.get("auth_vars")
+    if auth in ("password",):
+        return {"ready": True, "variables": {}, "summary": None}
+    if auth == "pam":
+        return {"ready": None, "variables": {}, "summary": "PAM can't be checked through SQL: every node needs the PAM service "
+                "(/etc/pam.d/<service>) that the user's AS names."}
+    if av is None:
+        return {"ready": None, "variables": {}, "summary": "Couldn't read the engine variables, so it can't be told whether the "
+                "cluster is set up for this."}
+    v = {n: av.get(n) for n in names}
+    shown = {n: _shown(n, v[n]) for n in names}
+    listing = ", ".join(f"{n} = {shown[n]}" for n in names if v[n] not in (None, ""))
+    never = "This app never changes engine variables: a cluster admin sets them."
+    if auth == "jwt":
+        ready = bool(v["jwks_endpoint"] or v["jwt_auth_config_file"])
+        summary = (f"JWT is set up on this cluster: {listing}." if ready else
+                   "JWT isn't set up on this cluster: jwks_endpoint and jwt_auth_config_file are empty, so a JWT login "
+                   "can't be checked. A cluster admin sets SET GLOBAL jwks_endpoint = '<the identity provider's JWKS URL>' "
+                   "(and jwks_username_field / jwks_require_audience as the tokens need). " + never)
+    elif auth == "kerberos":
+        ready = bool(v["gssapi_keytab_path"] and v["gssapi_principal_name"])
+        summary = (f"Kerberos is set up on this node: {listing}." if ready else
+                   "Kerberos isn't set up: gssapi_keytab_path / gssapi_principal_name are empty. They go in memsql.cnf on every "
+                   "node (not SET GLOBAL), then a restart. " + never)
+    else:  # saml
+        ready = str(v["saml_use_nameid"] or "").upper() == "ON" or bool(v["saml_user_name_attribute"])
+        summary = (f"SAML is set up: {listing}." if ready else
+                   "SAML isn't set up: neither saml_use_NameID = ON nor saml_user_name_attribute is set. The saml_* variables "
+                   "go in memsql.cnf on every aggregator (not SET GLOBAL), then a restart. " + never)
+    return {"ready": ready, "variables": shown, "summary": summary}
+
+
+def _auth(action: dict[str, Any]) -> tuple[str, str | None]:
+    """(auth method, its AS string or None)."""
+    key = str(action.get("auth") or "password").strip().lower()
+    if key not in AUTH_METHODS:
+        raise ChangeError(f"Unknown authentication {action.get('auth')!r}: one of {', '.join(AUTH_METHODS)}")
+    m = AUTH_METHODS[key]
+    if not m["as"]:
+        return key, None
+    return key, _name(action.get("auth_string"), m["as"], 1024)
+
+
+def _create_user(ctx: dict[str, Any], action: dict[str, Any], password: str | None, warnings: list[str],
+                 blockers: list[str], pool: Any = None, policy: tuple[int, int] | None = None,
+                 req: str | None = None) -> tuple[str, str, str, dict[str, Any]]:
+    """The CREATE USER statement for create_user / copy_user: (user, host, GRANTEE, statement)."""
+    auth, as_ = _auth(action)
+    m = AUTH_METHODS[auth]
+    user, host, g = _user_target(ctx, action, must_exist=False, max_len=m["max_len"])
+    if g in ctx["users"]:
+        blockers.append(f"{user}@{host} already exists.")
+    if auth == "password":
+        if not password:
+            blockers.append("Enter a password for the new user.")
+        elif len(password) < 8:
+            warnings.append("The password is shorter than 8 characters.")
+        ident = f"IDENTIFIED BY {_PW}"
+    else:
+        ident = f"IDENTIFIED WITH {m['plugin']}" + (f" AS {q(as_)}" if as_ is not None else "")
+    sql = f"CREATE USER {account(user, host)} {ident}"
+    withs = []
+    if pool:
+        pool = _pool_name(pool)
+        if ctx["pools"] and pool not in ctx["pools"]:
+            raise ChangeError(f"No resource pool {pool}")
+        withs.append(f"DEFAULT RESOURCE POOL = {pool}")
+    if policy and policy[0]:
+        withs.append(f"FAILED_LOGIN_ATTEMPTS = {policy[0]} PASSWORD_LOCK_TIME = {policy[1]}")
+        warnings.append(f"After {policy[0]} failed logins the account is locked for {policy[1]} s (or until ACCOUNT UNLOCK).")
+    if withs:
+        sql += " WITH " + " ".join(withs)
+    if auth == "jwt":
+        if req is None:
+            req = "SSL"
+        elif req != "SSL":
+            blockers.append("JWT users need REQUIRE SSL: the docs make it mandatory for JWT logins.")
+    if req:
+        sql += f" REQUIRE {req}"
+        if req == "SSL":
+            warnings.append("REQUIRE SSL: the user can only log in over TLS (a non-TLS login gets error 2455).")
+    if m["tls"] == "recommended" and req != "SSL":
+        warnings.append(f"{m['label']} sends the password in clear text (cleartext plugin): REQUIRE SSL is strongly recommended.")
+    if auth != "password":
+        warnings.append(f"{m['label']}: {m['note']}")
+        setup = auth_setup(ctx, auth)
+        if setup["summary"]:
+            warnings.append(setup["summary"])
+        if password:
+            warnings.append("No password is set: this user signs in with " + m["label"] + ".")
+    if host == "%":
+        warnings.append("Host '%' lets the user connect from any host.")
+    return user, host, g, _stmt(sql, password or "") if auth == "password" else _stmt(sql)
+
+
+# ----------------------------------------------------------------------------- copy user (same rights as another)
+
+def _copy_source(ctx: dict[str, Any], action: dict[str, Any]) -> tuple[str, str, str]:
+    user = _name(action.get("source_user"), "source user", 320)
+    host = _name(action.get("source_host") if action.get("source_host") is not None else "%", "host", 255)
+    g = sec.grantee(user, host)
+    if ctx["users_readable"] and g not in ctx["users"]:
+        raise ChangeError(f"No user {user}@{host} to copy")
+    return user, host, g
+
+
+def copy_spec(ctx: dict[str, Any], src: str) -> dict[str, Any]:
+    """What copy_user gives the new user, from the source user's direct grants (information_schema USER_ / SCHEMA_ /
+    TABLE_PRIVILEGES: the same as its SHOW GRANTS, ALL PRIVILEGES expanded), groups, resource pool usage grants, default
+    pool, REQUIRE SSL and failed-login lockout. The password is never read. ``skipped``: what can't be copied."""
+    u = ctx["users"].get(src, {})
+    grants: list[tuple[str | None, str | None, list[str], bool]] = []
+    skipped: list[str] = []
+    for d, t, privs, go in _held(ctx, {}, src):
+        ok = sorted(p for p in privs if _PRIV_NAME.match(p))
+        bad = sorted(set(privs) - set(ok))
+        if bad:
+            skipped.append(f"{', '.join(bad)} on {priv_level(d, t)} (not a privilege name this app writes)")
+        if "ALL PRIVILEGES" in ok:
+            ok = ["ALL PRIVILEGES"]
+        if ok:
+            grants.append((d, t, ok, go))
+        elif go:
+            skipped.append(f"the grant option on {priv_level(d, t)} (it has no privileges there to go with it)")
+    pool = u.get("default_pool") or None
+    if pool and not _POOL_NAME.match(str(pool)):
+        skipped.append(f"default resource pool {pool} (a name this app doesn't write)")
+        pool = None
+    usage = sorted({p for gg, p in ctx["pool_grants"] if gg == src and p not in BUILTIN_POOLS})
+    for p in [p for p in usage if not _POOL_NAME.match(str(p))]:
+        skipped.append(f"usage of resource pool {p} (a name this app doesn't write)")
+        usage.remove(p)
+    a, t = u.get("failed_login_attempts"), u.get("password_lock_time")
+    try:
+        policy = (int(a), int(t)) if a and t and int(a) > 0 and int(t) > 0 else None
+    except (TypeError, ValueError):
+        policy = None
+    return {"grants": grants, "groups": sorted(ctx["user_groups"].get(src, set())), "pool": pool, "pool_usage": usage,
+            "policy": policy, "ssl": src in ctx.get("ssl", set()), "status": str(u.get("status") or "").upper(),
+            "type": u.get("type"), "skipped": skipped}
+
+
+def _my_privs_on(ctx: dict[str, Any], d: str | None, t: str | None) -> set[str] | None:
+    """The privileges the connected user holds on an object (directly or on a wider scope, global through roles too);
+    None = all (SUPER / ALL PRIVILEGES)."""
+    me = sec.grantee(ctx["me"]["user"], ctx["me"]["host"])
+    mine = set(capabilities(ctx)["global_privileges"])
+    if mine & {"SUPER", "ALL PRIVILEGES", "*"}:
+        return None
+    if d:
+        mine |= ctx["schema"].get(me, {}).get(d, set())
+        for role in ctx["my_roles"]:
+            mine |= ctx["role_privs"].get(role, {}).get((d, None), set())
+    if d and t:
+        mine |= ctx["table"].get(me, {}).get((d, t), set())
+        for role in ctx["my_roles"]:
+            mine |= ctx["role_privs"].get(role, {}).get((d, t), set())
+    return None if mine & {"ALL PRIVILEGES", "*"} else mine
+
+
 def build(ctx: dict[str, Any], action: dict[str, Any], password: str | None = None) -> dict[str, Any]:
     """The plan for one action: statements (password masked in "display"), warnings, blockers and the confirmation
     it needs. Pure apart from ``ctx`` (from ``load_context``), so it can be tested offline."""
@@ -690,36 +935,71 @@ def build(ctx: dict[str, Any], action: dict[str, Any], password: str | None = No
     refresh = ["users"]
 
     if kind == "create_user":
-        user, host, g = _user_target(ctx, action, must_exist=False)
-        if g in ctx["users"]:
-            blockers.append(f"{user}@{host} already exists.")
-        if not password:
-            blockers.append("Enter a password for the new user.")
-        elif len(password) < 8:
-            warnings.append("The password is shorter than 8 characters.")
-        sql = f"CREATE USER {account(user, host)} IDENTIFIED BY {_PW}"
-        withs = []
-        pool = action.get("default_pool")
-        if pool:
-            pool = _pool_name(pool)
-            if ctx["pools"] and pool not in ctx["pools"]:
-                raise ChangeError(f"No resource pool {pool}")
-            withs.append(f"DEFAULT RESOURCE POOL = {pool}")
-        policy = login_policy(action, required=False)
-        if policy and policy[0]:
-            withs.append(f"FAILED_LOGIN_ATTEMPTS = {policy[0]} PASSWORD_LOCK_TIME = {policy[1]}")
-            warnings.append(f"After {policy[0]} failed logins the account is locked for {policy[1]} s (or until ACCOUNT UNLOCK).")
-        if withs:
-            sql += " WITH " + " ".join(withs)
-        req = _require(action.get("require"), optional=True)
-        if req:
-            sql += f" REQUIRE {req}"
-            if req == "SSL":
-                warnings.append("REQUIRE SSL: the user can only log in over TLS (a non-TLS login gets error 2455).")
-        if host == "%":
-            warnings.append("Host '%' lets the user connect from any host.")
-        stmts.append(_stmt(sql, password or ""))
+        user, host, g, stmt = _create_user(ctx, action, password, warnings, blockers, pool=action.get("default_pool"),
+                                           policy=login_policy(action, required=False),
+                                           req=_require(action.get("require"), optional=True))
+        stmts.append(stmt)
         phrase = user
+
+    elif kind == "copy_user":
+        su, sh, sg = _copy_source(ctx, action)
+        spec = copy_spec(ctx, sg)
+        user, host, g, stmt = _create_user(
+            ctx, action, password, warnings, blockers, pool=action.get("default_pool") or spec["pool"],
+            policy=login_policy(action, required=False) or spec["policy"],
+            req=_require(action.get("require"), optional=True) or ("SSL" if spec["ssl"] else None))
+        if g == sg:
+            raise ChangeError("The new user needs a name (or host) of its own")
+        stmts.append(stmt)
+        tgt = account(user, host)
+        missing_mine: list[str] = []
+        for d, t, privs, go in spec["grants"]:
+            lvl = priv_level(d, t)
+            stmts.append(_stmt(f"GRANT {', '.join(privs)} ON {lvl} TO {tgt}" + (" WITH GRANT OPTION" if go else "")))
+            mine = _my_privs_on(ctx, d, t)
+            if mine is not None and "ALL PRIVILEGES" not in privs:
+                lack = [p for p in privs if p not in mine]
+                if lack:
+                    missing_mine.append(f"{', '.join(lack)} on {lvl}")
+            elif mine is not None:
+                missing_mine.append(f"ALL PRIVILEGES on {lvl}")
+        for grp in spec["groups"]:
+            stmts.append(_stmt(f"GRANT GROUP {q(grp)} TO {tgt}"))
+        for p in spec["pool_usage"]:
+            stmts.append(_stmt(f"GRANT USAGE ON RESOURCE POOL {bt(p)} TO {tgt}"))
+        n_grants = len(spec["grants"])
+        copied = [f"{n_grants} direct grant statement{'s' if n_grants != 1 else ''}" if n_grants else "no direct privileges",
+                  f"group{'s' if len(spec['groups']) != 1 else ''} {', '.join(spec['groups'])}" if spec["groups"] else "no groups"]
+        if spec["pool_usage"]:
+            copied.append(f"usage of resource pool(s) {', '.join(spec['pool_usage'])}")
+        if spec["pool"]:
+            copied.append(f"default resource pool {spec['pool']}")
+        if spec["ssl"]:
+            copied.append("REQUIRE SSL")
+        if spec["policy"]:
+            copied.append("the failed-login lockout")
+        warnings.insert(0, f"Same rights as {su}@{sh}: {'; '.join(copied)}. Roles come with the groups. Not copied: the password "
+                           "(never read; the new user gets its own sign-in), the account lock, comments and attributes.")
+        if spec["skipped"]:
+            warnings.append("Not copied: " + "; ".join(spec["skipped"]) + ".")
+        if spec["status"] == "LOCKED":
+            warnings.append(f"{su}@{sh} is locked; the new user isn't.")
+        if missing_mine:
+            warnings.append(f"You don't hold these yourself, so SingleStore may refuse to grant them ('Access denied'): "
+                            f"{'; '.join(missing_mine)}.")
+        if any(go for *_, go in spec["grants"]):
+            warnings.append(f"WITH GRANT OPTION is copied: {user}@{host} can pass those privileges on to others.")
+        if sg in admins(ctx):
+            typed = True
+            warnings.append(f"{su}@{sh} is an admin (CREATE USER / SUPER with the grant option on *.*): {user}@{host} becomes one too.")
+        elif sg in role_admins(ctx):
+            typed = True
+            warnings.append(f"{su}@{sh} gets SUPER / CREATE USER through a role: {user}@{host} does too (same groups).")
+        if len(stmts) > 1:
+            warnings.append(f"Runs as {len(stmts)} statements, one by one: if one fails, the ones after it don't run and the new "
+                            "user keeps what ran (finish it with Grant privileges / Add to group, or Drop user).")
+        phrase = user
+        refresh = ["users", "roles", "pools"]
 
     elif kind == "drop_user":
         user, host, g = _user_target(ctx, action)
@@ -1174,6 +1454,20 @@ def _drop_view_allowed(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str,
     return {"ok": True, "reason": None}
 
 
+def _copy_allowed(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    """CREATE USER, plus the grant option for the privileges, the GRANT privilege for the groups and the grant option
+    for resource pool usage, as far as the source user has any."""
+    caps = capabilities(ctx)
+    need = ["users"]
+    try:
+        spec = copy_spec(ctx, _copy_source(ctx, action)[2])
+    except ChangeError:
+        spec = {"grants": [], "groups": [], "pool_usage": []}
+    need += ["grants"] * bool(spec["grants"]) + ["roles"] * bool(spec["groups"]) + ["pool_grants"] * bool(spec["pool_usage"])
+    reasons = list(dict.fromkeys(caps[k]["reason"] for k in need if not caps[k]["ok"]))
+    return {"ok": not reasons, "reason": " ".join(reasons) or None}
+
+
 SCRIPT_ONLY = ("Settings → Security → Security changes is \"SQL script only\": nothing runs from the Security view, "
                "changes become a SQL script.")
 
@@ -1196,7 +1490,9 @@ def _allowed(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "reason": None}
     if action.get("action") == "drop_view":
         return _drop_view_allowed(ctx, action)
-    cap = capabilities(ctx).get(_ACTION_CAP.get(action.get("action", ""), ""), {"ok": True})
+    if action.get("action") == "copy_user":
+        return _copy_allowed(ctx, action)
+    cap =capabilities(ctx).get(_ACTION_CAP.get(action.get("action", ""), ""), {"ok": True})
     return {"ok": bool(cap["ok"]), "reason": None if cap["ok"] else cap["reason"]}
 
 
@@ -1342,7 +1638,7 @@ SCRIPT_PASSWORD = "'<set password>'"
 # Safe order: creates (pools before the users that use them, roles and groups before grants), then grants and
 # changes, then revokes, then drops (users before the groups, roles and pools they use).
 _SCRIPT_PHASES = [
-    ["create_pool", "create_role", "create_group", "create_user"],
+    ["create_pool", "create_role", "create_group", "create_user", "copy_user"],
     ["alter_pool", "grant", "grant_view", "grant_role", "grant_group", "grant_pool", "set_default_pool", "change_password",
      "set_require", "set_login_policy", "unlock_user", "lock_user"],
     ["revoke", "revoke_all", "revoke_role", "revoke_group", "revoke_pool"],
@@ -1389,10 +1685,36 @@ def _advance(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
     g = sec.grantee(str(user).strip(), host) if user else None
     if kind == "create_user" and g:
         policy = login_policy(action, required=False) or (0, 0)
+        auth = _auth(action)[0]
         c["users"][g] = {"user": str(user).strip(), "host": host, "connections": 0, "default_pool": action.get("default_pool") or None,
-                         "status": "OPEN", "failed_login_attempts": policy[0], "password_lock_time": policy[1]}
-        if _require(action.get("require"), optional=True) == "SSL":
+                         "status": "OPEN", "failed_login_attempts": policy[0], "password_lock_time": policy[1],
+                         "type": "JWT" if auth == "jwt" else None}
+        if _require(action.get("require"), optional=True) == "SSL" or auth == "jwt":
             c["ssl"].add(g)
+    elif kind == "copy_user" and g:
+        spec = copy_spec(ctx, _copy_source(ctx, action)[2])
+        policy = login_policy(action, required=False) or spec["policy"] or (0, 0)
+        auth = _auth(action)[0]
+        c["users"][g] = {"user": str(user).strip(), "host": host, "connections": 0,
+                         "default_pool": action.get("default_pool") or spec["pool"], "status": "OPEN",
+                         "failed_login_attempts": policy[0], "password_lock_time": policy[1],
+                         "type": "JWT" if auth == "jwt" else None}
+        req = _require(action.get("require"), optional=True) or ("SSL" if spec["ssl"] else None)
+        if req == "SSL" or auth == "jwt":
+            c["ssl"].add(g)
+        for d, t, privs, go in spec["grants"]:
+            extra = {"GRANT OPTION"} if go and d else set()
+            if not d:
+                c["global"].setdefault(g, set()).update(privs)
+                if go:
+                    c["grantable"][g] = True
+            elif not t:
+                c["schema"].setdefault(g, {}).setdefault(d, set()).update(set(privs) | extra)
+            else:
+                c["table"].setdefault(g, {}).setdefault((d, t), set()).update(set(privs) | extra)
+        if spec["groups"]:
+            c["user_groups"][g] = set(spec["groups"])
+        c["pool_grants"] += [(g, p) for p in spec["pool_usage"]]
     elif kind in ("lock_user", "unlock_user") and g in c["users"]:
         c["users"][g]["status"] = "LOCKED" if kind == "lock_user" else "OPEN"
     elif kind == "set_login_policy" and g in c["users"]:
@@ -1535,10 +1857,11 @@ def script(actions: list[dict[str, Any]], keep_order: bool = False, now: Any = N
         allowed = _allowed(ctx, a)
         statements = _script_statements(p)
         warnings = list(p["warnings"])
-        if a["action"] in PASSWORD_ACTIONS:
-            whose = "the new user's password" if a["action"] == "create_user" else "the new password"
+        placeholder = any(SCRIPT_PASSWORD in s for s in statements)
+        if placeholder:
+            whose = "the new password" if a["action"] == "change_password" else "the new user's password"
             warnings.insert(0, f"Replace '<set password>' with {whose} before running (the script never holds a real password).")
-        items.append({"n": n, "index": i, "action": a["action"], "title": p["title"], "statements": statements,
+        items.append({"n": n, "index": i, "action": a["action"], "title": p["title"], "statements": statements, "placeholder": placeholder,
                       "warnings": warnings, "summary": f"{p['title']}: {_one_line(statements[0].rstrip(';'), 90)}" if statements else p["title"],
                       "allowed": allowed})
         ctx = _advance(ctx, a)
@@ -1556,7 +1879,7 @@ def script(actions: list[dict[str, Any]], keep_order: bool = False, now: Any = N
                         "creates, then grants and other changes, then revokes, then drops."),
         "-- Checked against the cluster as it was when the script was made; review it before running.",
     ]
-    if any(it["action"] == "create_user" for it in items):
+    if any(it["action"] in ("create_user", "copy_user") and it["placeholder"] for it in items):
         head.append("-- WARNING: CREATE USER has the placeholder '<set password>': set a real password before running.")
     if any(it["action"] == "change_password" for it in items):
         head.append("-- WARNING: the password change has the placeholder '<set password>': set the new password before running.")
