@@ -1,0 +1,479 @@
+<!doctype html>
+<!-- Chat: a conversation with Claude inside Studio (ported from the migration app's Chat view). The conversations on
+     the left (newest first, with the account each runs on), the open one on the right: the user's messages with the
+     Workspace context they were sent with, Claude's text as Markdown (streamed), its tool calls as collapsed one-line
+     steps, Studio's actions as cards (a "confirm" action waits for the user here), a running line with Stop, cost and
+     steps. The engine is singlestore_mcp/chat.py. The Workspace sends what is open ("s2-chat-context"). Plain JS with
+     S2.h; the Markdown renderer builds DOM nodes only (no innerHTML). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<!--S2:HEAD-->
+<style>
+  .ch { height: 640px; display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 12px; }
+  html[data-display-mode="fullscreen"] body { height: calc(100vh / var(--s2-zoom)); display: flex; flex-direction: column; overflow: hidden; }
+  html[data-display-mode="fullscreen"] #root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  html[data-display-mode="fullscreen"] .ch { flex: 1; height: auto; min-height: 0; }
+  .ch-list, .ch-main { background: var(--s2-bg); border: 1px solid var(--s2-border); border-radius: var(--s2-radius-sm, 6px); min-height: 0; display: flex; flex-direction: column; }
+  .ch-list .top { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--s2-border); }
+  .ch-items { overflow: auto; padding: 6px; flex: 1; }
+  .ch-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; border-radius: 6px; padding: 7px 9px; cursor: pointer; font: inherit; }
+  .ch-item:hover { background: var(--s2-bg-2); }
+  .ch-item[aria-current="true"] { background: var(--s2-info-bg); }
+  .ch-item .t { font-weight: 600; font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ch-item .s { font-size: 11px; color: var(--s2-text-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
+  .ch-acc { font-size: 10.5px; font-weight: 600; padding: 0 7px; border-radius: 999px; background: var(--s2-bg-3, var(--s2-bg-2)); color: var(--s2-text-2); white-space: nowrap; }
+  .ch-acc.company { background: var(--s2-info-bg); color: var(--s2-info); }
+  .ch-acc.open { background: var(--s2-warn-bg); color: var(--s2-warn); }
+  .ch-head { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--s2-border); flex-wrap: wrap; }
+  .ch-head h2 { margin: 0; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; cursor: text; }
+  .ch-log { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .ch-user { align-self: flex-end; max-width: 78%; background: var(--s2-info-bg); border-radius: 12px 12px 4px 12px; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ch-user .chips { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  .ch-text { max-width: 900px; overflow-wrap: anywhere; }
+  .ch-steps { font-size: var(--s2-fs-xs); color: var(--s2-text-2); max-width: 900px; }
+  .ch-steps > summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: center; }
+  .ch-steps > summary::-webkit-details-marker { display: none; }
+  .ch-steps > summary > span:first-child { white-space: nowrap; flex: none; }
+  .ch-steps > summary::before { content: "▸"; color: var(--s2-text-3, var(--s2-text-2)); font-size: 10px; flex: none; }
+  .ch-steps[open] > summary::before { content: "▾"; }
+  .ch-steps .last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-family: var(--s2-mono); font-size: 11.5px; }
+  .ch-steps ol { margin: 6px 0 0 14px; padding: 0 0 0 14px; border-left: 2px solid var(--s2-border); list-style: none; }
+  .ch-steps li { font-family: var(--s2-mono); font-size: 11.5px; padding: 1px 0; overflow-wrap: anywhere; }
+  .ch-steps li.err { color: var(--s2-err); }
+  .ch-note { font-size: var(--s2-fs-xs); color: var(--s2-text-2); }
+  .ch-note.err { color: var(--s2-err); }
+  .ch-card { border: 1px solid var(--s2-border); border-left: 4px solid var(--s2-info); border-radius: 8px; padding: 9px 13px; max-width: 760px; background: var(--s2-bg-2); }
+  .ch-card.done { border-left-color: var(--s2-ok); } .ch-card.failed { border-left-color: var(--s2-err); }
+  .ch-card.pending { border-left-color: var(--s2-warn); background: var(--s2-warn-bg); }
+  .ch-card.cancelled, .ch-card.expired { border-left-color: var(--s2-text-2); }
+  .ch-card .hd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-weight: 600; }
+  .ch-card code { font-family: var(--s2-mono); font-size: 12px; overflow-wrap: anywhere; font-weight: 400; }
+  .ch-card pre { margin: 6px 0 0; padding: 7px 9px; background: var(--s2-bg); border: 1px solid var(--s2-border); border-radius: 6px; font-family: var(--s2-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+  .ch-card .msg { margin-top: 4px; font-size: 12.5px; }
+  .ch-card .why { margin-top: 2px; font-size: var(--s2-fs-xs); color: var(--s2-text-2); }
+  .ch-card .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .ch-running { display: flex; gap: 10px; align-items: center; color: var(--s2-text-2); font-size: var(--s2-fs-xs); }
+  .ch-compose { border-top: 1px solid var(--s2-border); padding: 9px 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .ch-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 20px; font-size: 11px; }
+  .ch-chip { font-size: 11px; padding: 1px 4px 1px 9px; border-radius: 999px; background: var(--s2-bg-2); color: var(--s2-text-2); display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+  .ch-chip b { font-weight: 600; color: var(--s2-text); }
+  .ch-chip button { border: 0; background: transparent; cursor: pointer; padding: 0 4px; color: var(--s2-text-2); border-radius: 50%; line-height: 1.2; }
+  .ch-chip button:hover { color: var(--s2-err); }
+  .ch-row { display: flex; gap: 8px; align-items: flex-end; }
+  .ch-row textarea { flex: 1; resize: none; min-height: 40px; max-height: 220px; padding: 8px 10px; border: 1px solid var(--s2-border); border-radius: 8px; background: var(--s2-bg); color: var(--s2-text); font: inherit; line-height: 1.45; }
+  .ch-row textarea:focus { outline: 2px solid var(--s2-ring); outline-offset: -1px; }
+  .ch-limits { font-size: 11px; color: var(--s2-text-2); }
+  .ch-empty { margin: auto; text-align: center; color: var(--s2-text-2); max-width: 560px; }
+  .ch-empty strong { display: block; color: var(--s2-text); font-size: 14px; margin-bottom: 6px; }
+  .ch-empty .try { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  .ch-off { margin: 40px auto; max-width: 560px; }
+  .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 8px; } .md h1, .md h2, .md h3, .md h4 { margin: 12px 0 6px; line-height: 1.25; }
+  .md h1 { font-size: 17px; } .md h2 { font-size: 15px; } .md h3 { font-size: 14px; } .md h4 { font-size: 13px; }
+  .md ul, .md ol { margin: 0 0 8px; padding-left: 22px; } .md li { margin: 2px 0; }
+  .md code { font-family: var(--s2-mono); font-size: 12px; background: var(--s2-bg-2); padding: 1px 5px; border-radius: 4px; }
+  .md pre { margin: 0 0 8px; padding: 9px 11px; background: var(--s2-bg-2); border: 1px solid var(--s2-border); border-radius: 6px; overflow: auto; }
+  .md pre code { background: none; padding: 0; white-space: pre; }
+  .md blockquote { margin: 0 0 8px; padding: 2px 12px; border-left: 3px solid var(--s2-border); color: var(--s2-text-2); }
+  .md hr { border: 0; border-top: 1px solid var(--s2-border); margin: 12px 0; }
+  .md table { border-collapse: collapse; margin: 0 0 8px; font-size: 12.5px; display: block; overflow: auto; max-width: 100%; }
+  .md th, .md td { border: 1px solid var(--s2-border); padding: 4px 8px; text-align: left; vertical-align: top; }
+  .md th { background: var(--s2-bg-2); font-weight: 600; }
+  .md a.app { font-weight: 600; text-decoration: none; border-bottom: 1px dashed currentColor; cursor: pointer; }
+  @media (max-width: 760px) { .ch { grid-template-columns: 1fr; height: auto; } .ch-list { max-height: 180px; } .ch-main { min-height: 520px; } }
+</style>
+</head>
+<body>
+<div id="root"><div class="s2-empty"><span class="s2-spinner"></span> Opening the Chat…</div></div>
+<script type="module">
+const { h } = S2;
+const cleanError = (e) => String(e?.message ?? e).replace(/^Error executing tool [\w-]+:\s*/, "");
+const st = { info: null, chats: [], id: null, conv: null, entries: [], n: 0, ctx: {}, off: new Set(), draft: "", poll: 0,
+  sending: false, pick: "" };
+try { st.id = localStorage.getItem("s2-chat") || null; } catch {}
+const remember = (id) => { try { id ? localStorage.setItem("s2-chat", id) : localStorage.removeItem("s2-chat"); } catch {} };
+
+// ---- Markdown as DOM nodes ---------------------------------------------------------------------------------------
+const VIEWS = ["home", "schema", "sql", "notebook", "pipelines", "cluster", "history", "security", "config", "alerts", "workload", "connections", "settings"];
+function openApp(target) {
+  const view = String(target).replace(/^\/+/, "").split("/")[0];
+  if (VIEWS.includes(view)) S2.openView(view);
+}
+function inline(text, into) {
+  const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\([^)\s]+\))|(https?:\/\/[^\s<>)\]]+)/g;
+  let at = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > at) into.append(text.slice(at, m.index));
+    const t = m[0];
+    if (m[1]) into.append(h("code", {}, t.slice(1, -1)));
+    else if (m[2]) { const b = h("strong"); inline(t.slice(2, -2), b); into.append(b); }
+    else if (m[3]) { const i = h("em"); inline(t.slice(1, -1), i); into.append(i); }
+    else {
+      const lm = m[4] ? /^\[([^\]]+)\]\(([^)]+)\)$/.exec(t) : null;
+      const label = lm ? lm[1] : t, href = lm ? lm[2] : t;
+      if (/^app:/i.test(href)) into.append(h("a", { class: "app", role: "link", tabindex: "0", title: `Open ${href.slice(4)} in Studio`,
+        onclick: () => openApp(href.slice(4)), onkeydown: (e) => { if (e.key === "Enter") openApp(href.slice(4)); } }, label));
+      else if (/^https?:\/\//i.test(href)) into.append(h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label));
+      else into.append(label);
+    }
+    at = m.index + t.length;
+  }
+  if (at < text.length) into.append(text.slice(at));
+  return into;
+}
+const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+function md(text) {
+  const out = h("div", { class: "md" });
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    let m;
+    if ((m = /^\s*```(.*)$/.exec(line))) {
+      const buf = []; i++;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      const code = buf.join("\n");
+      out.append(h("pre", {}, h("code", {}, code)));
+      if (/^sql\b/i.test(m[1].trim()) && code.trim()) out.append(h("div", { style: { display: "flex", gap: "6px", margin: "-4px 0 8px" } },
+        h("button", { class: "s2-btn ghost", title: "Open this SQL in a SQL Editor tab (nothing runs)", onclick: () => S2.openView("sql:new", { sql: code }) }, "Open in SQL Editor"),
+        h("button", { class: "s2-btn ghost", onclick: () => S2.copy(code) }, "Copy")));
+    } else if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) {
+      out.append(inline(m[2].replace(/\s+#+\s*$/, ""), h(`h${m[1].length}`))); i++;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.append(h("hr")); i++; }
+    else if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+      const head = cells(line); i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) body.push(cells(lines[i++]));
+      out.append(h("table", {}, h("thead", {}, h("tr", {}, head.map((c) => inline(c, h("th"))))),
+        h("tbody", {}, body.map((r) => h("tr", {}, head.map((_, k) => inline(r[k] ?? "", h("td"))))))));
+    } else if (/^\s*>/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""));
+      out.append(h("blockquote", {}, md(buf.join("\n"))));
+    } else if (LIST.test(line)) {
+      const stack = [];
+      let li = null;
+      while (i < lines.length) {
+        const lm = LIST.exec(lines[i]);
+        if (!lm) {
+          if (lines[i].trim() && /^\s+/.test(lines[i]) && li) { li.append(" "); inline(lines[i].trim(), li); i++; continue; }
+          break;
+        }
+        const indent = lm[1].replace(/\t/g, "  ").length, ordered = /\d/.test(lm[2]);
+        while (stack.length && indent < stack.at(-1).indent) stack.pop();
+        if (!stack.length || indent > stack.at(-1).indent) {
+          const el = h(ordered ? "ol" : "ul");
+          if (stack.length && li) li.append(el); else out.append(el);
+          stack.push({ indent, el });
+        }
+        li = inline(lm[3], h("li"));
+        stack.at(-1).el.append(li);
+        i++;
+      }
+    } else {
+      const buf = [];
+      while (i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^#{1,4}\s/.test(lines[i]) && !LIST.test(lines[i]) && !/^\s*>/.test(lines[i])
+        && !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1]))) buf.push(lines[i++]);
+      if (!buf.length) buf.push(lines[i++]);
+      const p = h("p");
+      buf.forEach((b, k) => { if (k) p.append(h("br")); inline(b, p); });
+      out.append(p);
+    }
+  }
+  return out;
+}
+
+// ---- the context of the next message (what is open in the Workspace) --------------------------------------------
+const CHIP = { view: "View", connection: "Connection", database: "Database", table: "Table" };
+function context() {
+  const out = {};
+  for (const k of Object.keys(CHIP)) if (st.ctx[k] && !st.off.has(k)) out[k] = String(st.ctx[k]);
+  if (st.ctx.view_context && !st.off.has("view")) out.view_context = String(st.ctx.view_context);
+  return out;
+}
+window.addEventListener("message", (ev) => {
+  if (ev.source !== window.parent || ev.data?.type !== "s2-chat-context") return;
+  const before = JSON.stringify(st.ctx);
+  st.ctx = ev.data.ctx ?? {};
+  if (before !== JSON.stringify(st.ctx)) { st.off = new Set(); drawCompose(); }
+});
+window.addEventListener("s2:connection-changed", (e) => { st.ctx = { ...st.ctx, connection: e.detail?.name ?? st.ctx.connection }; drawCompose(); });
+
+// ---- data --------------------------------------------------------------------------------------------------------
+async function loadList() {
+  try { st.chats = (await S2.callTool("chat_list", {})).chats || []; st.listError = null; }
+  catch (e) { st.listError = cleanError(e); }
+  drawList();
+}
+async function open(id) {
+  st.id = id; st.conv = null; st.entries = []; st.n = 0; ++st.poll;
+  remember(id);
+  drawList();
+  if (!id) { drawMain(); focusInput(); return; }
+  try { take(await S2.callTool("chat_load", { chat_id: id })); }
+  catch (e) { st.id = null; remember(null); S2.toast(cleanError(e), "err"); }
+  drawMain(true);
+  if (st.conv?.active) follow();
+}
+function take(d) {
+  const from = d.n - (d.entries || []).length;
+  st.entries = st.entries.slice(0, from).concat(d.entries || []);
+  st.n = d.n; st.conv = d; runAt = Date.now();
+}
+async function follow() {
+  const my = ++st.poll, id = st.id;
+  while (my === st.poll && id === st.id && st.conv?.active) {
+    let d;
+    try { d = await S2.callTool("chat_status", { chat_id: id, wait_ms: 15000, log_from: st.n }); }
+    catch { await new Promise((r) => setTimeout(r, 3000)); continue; }
+    if (my !== st.poll || id !== st.id) return;
+    const near = nearBottom();
+    take(d); drawMain(near);
+  }
+  if (my === st.poll) loadList();
+}
+async function send() {
+  const box = document.getElementById("ch-input");
+  const text = (box?.value || "").trim();
+  if (!text || st.sending || st.conv?.active) return;
+  st.sending = true; st.draft = ""; drawCompose();
+  const refused = document.getElementById("ch-refused");
+  if (refused) refused.hidden = true;
+  try {
+    const ctx = context();
+    const d = st.id ? await S2.callTool("chat_send", { chat_id: st.id, text, context: ctx })
+      : await S2.callTool("chat_start", { text, context: ctx, model: st.pick || "" });
+    if (!st.id) { st.pick = ""; st.id = d.id; st.entries = []; st.n = 0; remember(d.id); }
+    take(d); st.sending = false;
+    drawMain(true); loadList(); follow();
+  } catch (e) {
+    st.sending = false; st.draft = text; drawCompose();
+    const note = document.getElementById("ch-refused");
+    if (note) { note.textContent = cleanError(e); note.hidden = false; }
+    else S2.toast(cleanError(e), "err");
+  }
+}
+async function confirmAction(a, ok, btn) {
+  btn.disabled = true;
+  try {
+    take(await S2.callTool("chat_confirm", { chat_id: st.id, action_id: a.id, ok }));
+    if (!st.conv.active) take(await S2.callTool("chat_status", { chat_id: st.id, log_from: st.n }));
+  } catch (e) { S2.toast(cleanError(e), "err"); }
+  drawMain();
+}
+
+// ---- drawing -----------------------------------------------------------------------------------------------------
+const $root = document.getElementById("root");
+const $items = h("div", { class: "ch-items", role: "list", "aria-label": "Conversations" });
+const $main = h("section", { class: "ch-main", "aria-label": "Conversation" });
+const $list = h("aside", { class: "ch-list" },
+  h("div", { class: "top" }, h("button", { class: "s2-btn primary", onclick: () => open(null) }, "+ New conversation")), $items);
+const accClass = (c) => (c.account === "company" ? "company" : c.account_kind === "open" ? "open" : "");
+const accText = (c) => (c.account === "company" ? "company account" : !c.account || c.account === "default" ? "this PC's login"
+  : `${c.account_label || c.account}${c.account_kind === "open" ? " · open model" : ""}`);
+const acc = (c) => h("span", { class: `ch-acc ${accClass(c)}`, title: `Runs on ${c.account_label || c.account || "this PC's own Claude login"}` }, accText(c));
+const money = (v, c) => (c?.account_kind === "open" ? "no charge (own server)" : v ? `$${Number(v).toFixed(2)}` : "$0");
+function modelPick(c) {
+  const def = c ? c.model_default : st.info?.model_default;
+  const cur = c ? (c.model_pick || "") : (st.pick || "");
+  const sel = h("select", { class: "s2-input", id: "ch-pick", "aria-label": "Model", disabled: Boolean(c?.active),
+    title: "The model the next message runs on. Default: the model chosen in Settings > Assistant.",
+    style: { width: "auto", padding: "2px 6px", fontSize: "12px" },
+    onchange: async (e) => {
+      const v = e.target.value;
+      if (!c) { st.pick = v; warmKey = ""; warm(); return; }
+      try { const d = await S2.callTool("chat_model", { chat_id: c.id, model: v }); Object.assign(st.conv, d); S2.toast(d.message, "ok"); }
+      catch (err) { S2.toast(cleanError(err), "err"); }
+      drawMain();
+    } },
+    h("option", { value: "", selected: cur === "" }, `Default (${def || "Claude Code's own"})`),
+    (c?.models || st.info?.models || ["opus", "sonnet", "haiku"]).map((m) => h("option", { value: m, selected: cur === m }, m)));
+  return h("label", { class: "s2-muted", style: { display: "inline-flex", gap: "5px", alignItems: "center", fontSize: "12px" } }, "Model", sel);
+}
+function drawList() {
+  if (!st.chats.length) { $items.replaceChildren(h("div", { class: "s2-empty", style: { padding: "18px 10px" } }, st.listError || "No conversations yet.")); return; }
+  $items.replaceChildren(...st.chats.map((c) => h("button", { class: "ch-item", role: "listitem", "aria-current": String(c.id === st.id), onclick: () => open(c.id) },
+    h("div", { class: "t" }, c.title || c.id),
+    h("div", { class: "s" }, c.active ? h("span", { class: "s2-spinner" }) : null, acc(c),
+      c.waiting ? h("span", { class: "s2-badge warn" }, `${c.waiting} to confirm`) : null,
+      h("span", {}, `${S2.fmt.relTime(c.updated)} · ${money(c.cost_usd, c)}`)))));
+}
+const nearBottom = () => { const el = document.getElementById("ch-log"); return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
+function actionCard(a) {
+  const label = { pending: "Waits for you", confirmed: "Confirmed", running: "Running…", done: a.policy === "confirm" ? "Done - you confirmed" : "Done",
+    failed: "Failed", cancelled: "Declined", expired: "Not run" }[a.status] || a.status;
+  const tone = { pending: "warn", done: "ok", failed: "err", running: "info", confirmed: "info" }[a.status] || "plain";
+  const card = h("div", { class: `ch-card ${a.status}`, "data-action": a.id },
+    h("div", { class: "hd" }, h("span", { class: `s2-badge ${tone}` }, label), h("code", {}, `${a.tool}(${a.sql ? "" : a.args || ""})`)),
+    a.sql ? h("pre", {}, a.sql) : null,
+    a.status === "pending" && a.what ? h("div", { class: "msg" }, a.what) : null,
+    a.message ? h("div", { class: "msg" }, a.message) : null,
+    a.status === "pending" && a.why ? h("div", { class: "why" }, `Asks first: ${a.why}.`) : null);
+  if (a.status === "pending") card.append(h("div", { class: "btns" },
+    h("button", { class: "s2-btn primary", onclick: (e) => confirmAction(a, true, e.currentTarget) }, "Confirm"),
+    h("button", { class: "s2-btn", onclick: (e) => confirmAction(a, false, e.currentTarget) }, "Decline")));
+  return card;
+}
+function userBubble(e) {
+  const c = e.ctx || {};
+  return h("div", { class: "ch-user" }, e.x,
+    Object.keys(c).length ? h("div", { class: "chips" }, Object.keys(CHIP).filter((k) => c[k]).map((k) => h("span", { class: "s2-badge plain", title: CHIP[k] }, c[k]))) : null);
+}
+function logNodes() {
+  const out = [], acts = Object.fromEntries((st.conv?.actions || []).map((a) => [a.id, a]));
+  let steps = null, lastTool = "", carded = "";
+  const flush = () => {
+    if (!steps) return;
+    const n = steps.length, last = steps.at(-1), bad = steps.filter((s) => s.k === "err").length;
+    out.push(h("details", { class: "ch-steps" }, h("summary", {}, h("span", {}, `${n} step${n === 1 ? "" : "s"}${bad ? ` · ${bad} refused or failed` : ""}`), h("span", { class: "last" }, last.x)),
+      h("ol", {}, steps.map((s) => h("li", { class: s.k === "err" ? "err" : "" }, s.k === "err" ? `↳ ${s.x}` : s.x)))));
+    steps = null;
+  };
+  for (const e of st.entries) {
+    if (e.k === "tool") { lastTool = e.id || ""; (steps ||= []).push(e); continue; }
+    if (e.k === "err" && e.id) { if (e.id !== carded) (steps ||= []).push(e); continue; }
+    if (e.k === "action") carded = lastTool;
+    flush();
+    if (e.k === "user") out.push(userBubble(e));
+    else if (e.k === "text") out.push(h("div", { class: "ch-text" }, md(e.x)));
+    else if (e.k === "action") out.push(actionCard(acts[e.a] || { id: e.a, tool: e.x, status: "done" }));
+    else out.push(h("div", { class: `ch-note ${e.k === "err" ? "err" : ""}` }, e.x));
+  }
+  flush();
+  return out;
+}
+let runAt = 0;
+const secs = (n) => (n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`);
+const runText = (c) => (c.actions || []).some((a) => a.status === "pending") ? "Claude waits for your confirmation above…"
+  : `Claude is answering… ${secs((c.turn_seconds || 0) + Math.floor((Date.now() - runAt) / 1000))} · step ${c.turn_steps || 0}`
+    + (c.turn_cold && !c.turn_steps && (c.turn_seconds || 0) + (Date.now() - runAt) / 1000 >= 6 ? " (Claude Code is starting: 10-40 s)" : "");
+let warmKey = "", warmAt = 0, warmT = 0;
+function warm() {
+  if (!st.info?.enabled || st.conv?.active || st.sending || S2.isHidden()) return;
+  const args = st.id ? { chat_id: st.id } : { model: st.pick || "" };
+  const key = JSON.stringify(args);
+  if (key === warmKey && Date.now() - warmAt < 240000) return;
+  warmKey = key; warmAt = Date.now();
+  clearTimeout(warmT);
+  warmT = setTimeout(() => { S2.callTool("chat_warm", args).catch(() => {}); }, 300);
+}
+setInterval(() => { const el = document.getElementById("ch-run"); if (el && st.conv?.active) el.textContent = runText(st.conv); }, 1000);
+const TRY = ["Which tables in this database are the biggest, and how are they sharded?",
+  "Are any pipelines failing or lagging right now? What do the errors say?",
+  "What are the slowest queries of the last hour, and what would make them faster?"];
+function drawMain(toBottom = false) {
+  const c = st.conv;
+  const head = h("div", { class: "ch-head" });
+  if (c) {
+    const title = h("h2", { title: "Click to rename" }, c.title || c.id);
+    title.onclick = () => {
+      const inp = h("input", { class: "s2-input", value: c.title || "", style: { minWidth: "300px" }, "aria-label": "Title" });
+      let doneOnce = false;
+      const done = async (save) => {
+        if (doneOnce) return; doneOnce = true;
+        if (save && inp.value.trim() && inp.value.trim() !== c.title) { try { await S2.callTool("chat_rename", { chat_id: c.id, title: inp.value.trim() }); c.title = inp.value.trim(); loadList(); } catch (e) { S2.toast(cleanError(e), "err"); } }
+        drawMain();
+      };
+      inp.onkeydown = (e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+      inp.onblur = () => done(true);
+      title.replaceWith(inp); inp.focus(); inp.select();
+    };
+    const del = h("button", { class: "s2-btn ghost danger", disabled: c.active, onclick: async () => {
+      if (!(await S2.confirmInline(del, "Delete this conversation?", "Delete"))) return;
+      try { await S2.callTool("chat_delete", { chat_id: c.id }); S2.toast("Deleted", "ok"); await open(null); loadList(); } catch (e) { S2.toast(cleanError(e), "err"); }
+    } }, "Delete");
+    const other = st.info && (c.account || "default") !== st.info.chosen
+      ? h("span", { class: "s2-muted", id: "ch-other-account", style: { fontSize: "11.5px", color: "var(--s2-warn)" } },
+        `Settings now say ${st.info.chosen_label}; this conversation stays on its own account.`) : null;
+    head.append(title, acc(c), modelPick(c),
+      c.model ? h("span", { class: "ch-acc", id: "ch-model", title: "The model the last answer ran on, as Claude Code reported it" }, `last answer: ${c.model}`) : null,
+      other,
+      h("span", { class: "s2-muted", id: "ch-cost", style: { fontSize: "11.5px" }, title: "The conversation so far: cost as Claude Code reports it, steps, your messages" },
+        `${money(c.cost_usd, c)} · ${c.steps || 0} step${c.steps === 1 ? "" : "s"} · ${c.messages || 0} message${c.messages === 1 ? "" : "s"}`),
+      h("span", { class: "s2-spacer" }), del);
+  } else head.append(h("h2", {}, "New conversation"),
+    st.info ? acc({ account: st.info.chosen, account_label: st.info.chosen_label, account_kind: st.info.chosen_kind }) : null, modelPick(null));
+  const log = h("div", { class: "ch-log", id: "ch-log", role: "log", "aria-live": "polite" });
+  if (c) {
+    log.append(...logNodes());
+    if (c.active) log.append(h("div", { class: "ch-running", role: "status" }, h("span", { class: "s2-spinner" }),
+      h("span", { id: "ch-run" }, runText(c)),
+      h("button", { class: "s2-btn", onclick: async (e) => { e.currentTarget.disabled = true; try { await S2.callTool("chat_stop", { chat_id: c.id }); } catch (err) { S2.toast(cleanError(err), "err"); } } }, "Stop")));
+  } else {
+    log.append(h("div", { class: "ch-empty" }, h("strong", {}, "Ask about what is open in Studio - or ask Claude to do it"),
+      "Claude sees the view, connection, database and table you have open, reads the cluster through Studio's own tools, "
+      + "and does Studio's actions for you. Anything that changes the cluster (kill a query, start or drop a pipeline, a security change, a workload run, DDL) is a card you confirm here first.",
+      h("div", { class: "try" }, TRY.map((t) => h("button", { class: "s2-btn ghost", onclick: () => { st.draft = t; drawCompose(); focusInput(); } }, t)))));
+  }
+  const old = document.getElementById("ch-log");
+  const keep = old && !toBottom ? old.scrollTop : null;
+  const opened = old ? [...old.querySelectorAll("details.ch-steps")].map((d) => d.open) : [];
+  $main.replaceChildren(head, log, composeEl);
+  log.querySelectorAll("details.ch-steps").forEach((d, i) => { if (opened[i]) d.open = true; });
+  drawCompose();
+  if (keep != null) log.scrollTop = keep; else log.scrollTop = log.scrollHeight;
+}
+const composeEl = h("div", { class: "ch-compose" });
+function focusInput() { document.getElementById("ch-input")?.focus(); }
+function drawCompose() {
+  const had = document.getElementById("ch-input");
+  if (had && !st.sending) st.draft = had.value;
+  const chips = Object.keys(CHIP).filter((k) => st.ctx[k] && !st.off.has(k))
+    .map((k) => h("span", { class: "ch-chip" }, `${CHIP[k]}: `, h("b", {}, String(st.ctx[k])),
+      h("button", { title: `Send without the ${CHIP[k].toLowerCase()}`, "aria-label": `Remove ${CHIP[k]}`, onclick: () => { st.off.add(k); drawCompose(); } }, "×")));
+  const busy = st.sending || st.conv?.active;
+  const box = h("textarea", { id: "ch-input", rows: 2, placeholder: busy ? "Claude is answering…" : "Ask Claude, or ask it to do something in Studio  (Enter sends, Shift+Enter a new line)",
+    "aria-label": "Message", value: st.draft, disabled: st.sending,
+    onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } },
+    oninput: (e) => { st.draft = e.target.value; e.target.style.height = "auto"; e.target.style.height = `${Math.min(220, e.target.scrollHeight + 2)}px`; } });
+  const L = st.info?.limits;
+  composeEl.replaceChildren(
+    h("div", { class: "ch-chips", "aria-label": "Context sent with the message" }, h("span", { class: "s2-muted" }, chips.length ? "Sent with:" : "No Workspace context is sent."), chips,
+      st.off.size ? h("button", { class: "s2-btn ghost", style: { padding: "0 6px", fontSize: "11px" }, onclick: () => { st.off = new Set(); drawCompose(); } }, "reset") : null),
+    h("div", { class: "s2-error", id: "ch-refused", hidden: true }),
+    h("div", { class: "ch-row" }, box, h("button", { class: "s2-btn primary", disabled: busy, onclick: send }, st.sending ? "Sending…" : "Send")),
+    h("div", { class: "ch-limits", id: "ch-limits" }, L ? `Limits per message: ${L.minutes} min · ${L.steps} steps · $${L.budget_usd} (pointed out). Per conversation: $${L.total_usd}. A card waits ${L.confirm_seconds} s for you. Settings > Assistant.` : ""));
+  if (had && document.activeElement === document.body) box.focus();
+  box.addEventListener("focus", warm);
+}
+
+function drawOff() {
+  $root.replaceChildren(h("div", { class: "ch-off" }, h("div", { class: "s2-header" }, h("h1", { class: "s2-title" }, "Chat")),
+    h("div", { class: "s2-error", role: "alert", id: "ch-off" }, st.info?.reason || "The chat is off."),
+    st.chats.length ? h("p", { class: "s2-muted" }, `${st.chats.length} earlier conversation(s) are kept in your Studio folder.`) : null));
+}
+function start(d) {
+  st.info = d; st.chats = d.chats ?? st.chats;
+  if (!d.enabled) { drawOff(); return; }
+  $root.replaceChildren(h("div", { class: "s2-header" },
+      h("div", {}, h("h1", { class: "s2-title" }, "Chat"),
+        h("div", { class: "s2-subtitle" }, `Claude in Studio, on ${d.chosen_label}${d.chosen_available ? "" : " (not on this PC - see Settings > Assistant)"}. It reads through Studio's tools and asks you before it changes anything.`)),
+      h("span", { class: "s2-spacer" }),
+      S2.openInBrowserButton("studio_chat", () => ({})), S2.fullscreenButton()),
+    h("div", { class: "ch" }, $list, $main));
+  drawList(); drawMain();
+  if (st.id) open(st.id); else focusInput();
+  warm();
+}
+
+window.addEventListener("s2:visible", () => { if (st.info?.enabled) { loadList(); warm(); } });
+S2.onDisplayModeChange = () => {};
+let started = false;
+await S2.connect({
+  name: "singlestore-chat",
+  onToolResult(result) {
+    if (started) return;
+    started = true;
+    try { start(S2.resultData(result)); } catch (e) { $root.replaceChildren(S2.errorBox(e)); }
+  },
+});
+if (S2.embedded()) window.parent.postMessage({ type: "s2-chat-context-request" }, "*");
+</script>
+</body>
+</html>

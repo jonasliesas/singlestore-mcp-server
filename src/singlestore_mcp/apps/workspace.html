@@ -126,6 +126,7 @@ const ICONS = {
   fullscreen: '<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>',
   present: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><line x1="12" y1="16" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/><circle cx="12" cy="10" r="2.5"/>',
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/><path d="M12.5 8.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 // SAS SpeedyStore Studio's mark (a data store with speed streaks): the splash's logo, kept before the splash goes,
@@ -160,6 +161,7 @@ const splash = {
 // Rail order follows this object's order (bottom: true goes to the bottom of the rail).
 const VIEWS = {
   home: { label: "Home", title: "Home", uri: "ui://singlestore/home.html", tool: "workspace_home" },
+  chat: { label: "Chat", title: "Chat with Claude", uri: "ui://singlestore/chat.html", tool: "studio_chat" },
   schema: { label: "Schema", title: "Schema Explorer", uri: "ui://singlestore/schema-explorer.html", tool: "schema_explorer" },
   sql: { label: "SQL", title: "SQL Editor", uri: "ui://singlestore/sql-editor.html", tool: "sql_editor" },
   notebook: { label: "Notebook", title: "Notebook", uri: "ui://singlestore/notebook.html", tool: "notebook" },
@@ -204,6 +206,7 @@ const ws = {
   prefs: {},           // the user's Settings the shell applies itself ({theme}); the Settings view sends changes
   sqlTabs: [],         // SQL tabs in order: {id, n, title, file, path, dirty} (server list + live updates)
   lastSql: null,       // id of the active SQL tab
+  lastView: null,      // the last view that isn't the Chat: what the Chat's next message is about
 };
 const sqlTab = (key) => ws.sqlTabs.find((t) => t.id === tabIdOf(key));
 const sqlLabel = (t) => t.title || baseName(t.file) || `untitled ${t.n}`;
@@ -390,6 +393,7 @@ function openView(view, handoff) {
     return;
   }
   ws.current = view;
+  if (view !== "chat") ws.lastView = view;
   if (isNotebook(view)) ws.lastNotebook = view;
   if (isSql(view) && tabIdOf(view) && ws.lastSql !== tabIdOf(view)) {
     ws.lastSql = tabIdOf(view);
@@ -774,6 +778,7 @@ window.addEventListener("message", async (ev) => {
   if (msg?.type === "s2-open-view" && msg.open_file) { openView(msg.view, { type: "s2-open-file", path: msg.open_file }); return; }
   if (msg?.type === "s2-open-view") { openView(msg.view, msg); return; }
   if (msg?.type === "s2-connection-changed") { connectionChanged(msg.name); return; }
+  if (msg?.type === "s2-chat-context-request") { sendChatContext(); return; }
   // The Settings view saved: settings the shell applies itself (theme).
   if (msg?.type === "s2-settings-changed") { ws.prefs = { ...ws.prefs, ...(msg.prefs ?? {}) }; applyTheme(); return; }
   // Another active SAS Viya connection (Connections, or a quick switch in the Schema Explorer / SQL Editor): tell the other views.
@@ -864,8 +869,28 @@ function pushContext() {
       + (ws.presenter ? " Presenter mode is on: the user is presenting, so keep host names, connection names and user names out of answers where you can." : "")];
     for (const [view, text] of Object.entries(ws.contexts)) if (text) parts.push(`[${label(view)}]\n${text}`);
     S2.updateModelContext(parts.join("\n\n"));
+    sendChatContext();
   }, 250);
 }
+
+// The Chat view's context: the view the user was on before the Chat (its title, and what it reports), the active
+// connection, and the database / table that view names. The Chat sends it with the next message (chips the user can
+// remove); nothing goes to Claude until the user sends.
+function chatContext() {
+  const key = ws.lastView;
+  const text = key ? (ws.contexts[key] ?? "") : "";
+  const ctx = { connection: ws.connection ?? null };
+  if (key) {
+    ctx.view = `${viewDef(key)?.title ?? key}${isNotebook(key) ? ` "${ws.titles[key]?.title ?? "untitled"}"` : sqlTab(key) ? ` tab "${sqlLabel(sqlTab(key))}"` : ""}`;
+    ctx.view_context = text.slice(0, 1500) || null;
+    const fq = /looking at `?([\w$-]+)`?\.`?([\w$-]+)`?/.exec(text);
+    const db = fq?.[1] ?? /\b(?:database|on database)\s+`?([\w$-]+)`?/i.exec(text)?.[1] ?? (isSql(key) ? sqlTab(key)?.database : null);
+    if (db && db !== "default") ctx.database = db;
+    if (fq) ctx.table = fq[2];
+  }
+  return ctx;
+}
+function sendChatContext() { if (ws.frames.chat?.ready) send("chat", { type: "s2-chat-context", ctx: chatContext() }); }
 
 // ---------------------------------------------------------------- command palette (Ctrl+K)
 // One search over views, actions, SQL tabs, recent files, notebooks, saved connections and tables (the tables of every
@@ -962,6 +987,7 @@ function paletteItems() {
   add("Action", "Refresh the current view", () => refreshView(ws.current), { detail: viewDef(ws.current)?.title });
   add("Action", ws.presenter ? "Presenter mode: off" : "Presenter mode: on", () => setPresenter(!ws.presenter));
   add("Action", "Settings: statement timeout, defaults, security…", () => openView("settings"), { detail: "preferences" });
+  add("Action", "Ask Claude in the Chat…", () => openView("chat"), { detail: "about what is open" });
   for (const [key, v] of Object.entries(VIEWS)) add("View", v.title, () => openView(key === "notebook" ? (ws.lastNotebook ?? "notebook") : key));
   for (const t of ws.sqlTabs) add("SQL tab", sqlLabel(t), () => openView(sqlKey(t.id)), { detail: [t.dirty ? "unsaved" : null, t.database].filter(Boolean).join(" · ") });
   for (const f of pal.data?.recent_files ?? []) add("File", f.name, () => openPaletteFile(f.path), { detail: f.location ? `SAS ${f.location}` : "recent" });
