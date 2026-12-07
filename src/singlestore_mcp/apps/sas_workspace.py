@@ -32,7 +32,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True)
 WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 STATE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 MAX_ROWS_LIMIT = 10_000          # rows in one answer (the first page)
-MAX_TABLE_ROWS = result_stream.MAX_ROWS  # rows a PROC SQL result table keeps for paging (OUTOBS)
+MAX_TABLE_ROWS = result_stream.MAX_ROWS  # rows a PROC SQL result table keeps for paging (OUTOBS): the default of Max rows
 MAX_LOG_CHARS = 400_000
 FIRST_WAIT_MS = 20_000           # sas_query waits this long for the result before answering "running"
 
@@ -654,7 +654,7 @@ def run_sas(language: str, sql: str, library: str | None, options: dict[str, Any
     if language not in sas_sql.LANGUAGES:
         raise ValueError(f"language must be one of {', '.join(sas_sql.LANGUAGES)}")
     max_rows = _limit(max_rows)
-    cap = max(max_rows, min(int(table_rows), MAX_TABLE_ROWS)) if table_rows else max_rows
+    cap = max(max_rows, min(int(table_rows), result_stream.row_limit())) if table_rows else max_rows
     wrapped = sas_sql.wrap(language, sql, library=library, options=options, max_rows=cap, pushdown=pushdown,
                            table=sas_sql.result_table(tab_id))
     plain = wrapped["kind"] == "sas"

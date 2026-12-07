@@ -21,7 +21,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
 
-from .. import assistant, fileio, result_stream, sas_functions, sas_viya, server_mode, viya_files
+from .. import assistant, fileio, result_stream, sas_functions, sas_viya, server_mode, settings_store, viya_files
 from .. import sql_editor_state as editor_state
 from ..db import db
 from ._core import (
@@ -155,13 +155,15 @@ def sql_editor(
     if database and databases and database not in databases:
         raise LookupError(f"Database {database!r} not found (names are case-sensitive).")
     if view == "sql" and not database and databases and (not draft_db or draft_db not in databases):
-        # The editor then opens on the first user database (as sql_editor.html picks it).
-        first = next((d for d in databases if d not in SYSTEM_DATABASES), None)
+        # The editor then opens on the Default database setting, else the first user database (as sql_editor.html picks it).
+        preferred = settings_store.get("sql.default_database")
+        first = preferred if preferred in databases else next((d for d in databases if d not in SYSTEM_DATABASES), None)
         if first:
             _prefetch_schema(first)
     _start_sas_prewarm()
     data: dict[str, Any] = {"databases": databases, "database": database, "sql": sql, "view": view, "table": table,
-                            "connection_error": connection_error, "tab_id": tab_id, "features": server_mode.features()}
+                            "connection_error": connection_error, "tab_id": tab_id, "features": server_mode.features(),
+                            "prefs": settings_store.ui_prefs()}
     summary = f"SingleStore Workspace opened on the {view} view{f', database {database}' if database else ''}."
     if connection_error:
         summary += f" The active connection fails ({connection_error[:200]}); the user can fix or switch it in Connections."
@@ -207,8 +209,10 @@ def sql_editor_query(sql: str, database: str | None = None, max_rows: int = resu
     """Run a read-only statement from the SQL Editor app, streaming its result.
 
     Returns as soon as the first ``max_rows`` rows (the first page) are in, or the result is complete; the
-    rest keeps loading on the server (up to SINGLESTORE_MCP_EDITOR_MAX_ROWS, default 100,000 rows) and the
-    app pages through it with sql_editor_rows (``done`` / ``loaded`` give the progress and the total).
+    rest keeps loading on the server (up to the Max rows setting, default 100,000 rows) and the app pages
+    through it with sql_editor_rows (``done`` / ``loaded`` give the progress and the total). A statement that
+    hasn't returned anything after ~20 s answers ``pending``; the app then asks sql_editor_wait. It is stopped
+    after the Statement timeout setting (default 60 min).
     ``stream_id`` is chosen by the app, so its Stop (sql_editor_stop) works before this call returns;
     ``replaces``: the tab's previous result, dropped. Statements that change data or schema are answered
     with ``needs_confirmation`` instead of running; the app then asks the user and uses
@@ -233,14 +237,46 @@ def sql_editor_query(sql: str, database: str | None = None, max_rows: int = resu
                                      rows=len(s.rows) if s.columns else None, connection=conn)
 
     stream = result_stream.start(sql, database, stream_id=stream_id, replaces=replaces, on_finish=record)
-    stream.wait_first(first)
+    return _first_answer(stream, first)
+
+
+# How long one call waits for a statement's first page before it answers "pending" (the app then asks again with
+# sql_editor_wait). Well under the 60 s an app's tool call may take (the MCP Apps SDK's request timeout): before this,
+# a statement that took over a minute to return its first row failed in the editor with "Request timed out" while it
+# kept running on the cluster - the "SQL timeout" users hit. How long a statement may run is the Statement timeout
+# setting (result_stream).
+FIRST_WAIT_S = 20.0
+
+
+def _first_answer(stream: result_stream.Stream, first: int) -> CallToolResult:
+    """The first ``first`` rows (or the end), waiting at most FIRST_WAIT_S; ``pending`` when the statement hasn't
+    returned anything yet (no columns, not done)."""
+    stream.wait_first(first, timeout=FIRST_WAIT_S)
     if stream.done:
         stream.finished.wait(5)  # its history entry is written before the app refreshes the history
     if stream.error is not None and not stream.rows:
         raise ToolError(_error_text(stream.error))
     data = _stream_data(stream, stream.page(0, first))
+    if stream.write:
+        data["affected_rows"] = stream.affected if not data["has_result_set"] else None
+    data["pending"] = not data["done"] and stream.columns is None
+    if data["pending"]:
+        return tool_result(f"Still running after {data['elapsed_ms'] / 1000:.0f} s; ask again with sql_editor_wait", data)
     more = "" if data["done"] else "; more loading"
+    if stream.write:
+        return tool_result(f"Statement ran in {data['elapsed_ms']} ms; "
+                           + (f"{data['loaded']} row(s){more}" if data["has_result_set"] else f"{data['affected_rows']} row(s) affected"),
+                           data)
     return tool_result(f"{data['loaded']} row(s) in {data['elapsed_ms']} ms{more}", data)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def sql_editor_wait(stream_id: str, max_rows: int = result_stream.FIRST_PAGE) -> CallToolResult:
+    """The first answer of a SQL Editor statement that answered ``pending`` (still running before its first row):
+    waits up to ~20 s more for its first ``max_rows`` rows or its end, the same result shape as sql_editor_query
+    (``pending`` again while it still runs). Stop works meanwhile (sql_editor_stop)."""
+    stream = result_stream.get(stream_id)
+    return _first_answer(stream, max(1, min(int(max_rows), result_stream.MAX_PAGE_ROWS)))
 
 
 def _active_connection() -> str | None:
@@ -324,17 +360,7 @@ def sql_editor_execute(sql: str, database: str | None = None, max_rows: int = 10
                                      rows=len(s.rows) if s.columns else None, affected=s.affected, connection=conn)
 
     stream = result_stream.start(sql, database, stream_id=stream_id, replaces=replaces, on_finish=record, write=True)
-    stream.wait_first(max_rows)
-    if stream.done:
-        stream.finished.wait(5)
-    if stream.error is not None and not stream.rows:
-        raise ToolError(_error_text(stream.error))
-    data = _stream_data(stream, stream.page(0, max_rows))
-    data["affected_rows"] = stream.affected if not data["has_result_set"] else None
-    more = "" if data["done"] else "; more loading"
-    return tool_result(f"Statement ran in {data['elapsed_ms']} ms; "
-                       + (f"{data['loaded']} row(s){more}" if data["has_result_set"] else f"{data['affected_rows']} row(s) affected"),
-                       data)
+    return _first_answer(stream, max_rows)
 
 
 # ---------------------------------------------------------------- SQL files
@@ -597,7 +623,8 @@ def sql_editor_state(tab_id: str | None = None) -> CallToolResult:
     """One SQL Editor tab's saved draft (the active tab's by default), recent files and history size, for restoring it."""
     tab_id = editor_state.resolve_tab(tab_id)
     draft = editor_state.load_draft(tab_id)
-    data = {"tab_id": tab_id, "draft": draft, "recent": editor_state.recent_files(), "history_count": editor_state.history_count()}
+    data = {"tab_id": tab_id, "draft": draft, "recent": editor_state.recent_files(), "history_count": editor_state.history_count(),
+            "prefs": settings_store.editor_prefs()}  # what a new tab (no draft) starts with (Settings)
     return tool_result(f"Draft of {len(draft['sql']) if draft else 0} char(s); {len(data['recent'])} recent file(s)", data)
 
 

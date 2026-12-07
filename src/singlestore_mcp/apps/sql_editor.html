@@ -60,6 +60,9 @@
   .sq-files .recent { max-height: 130px; margin-bottom: 8px; }
   .sq-origin { display: inline-flex; align-items: center; gap: 4px; font-size: var(--s2-fs-xs); }
   .sq-origin .warn { color: var(--s2-warn); white-space: nowrap; }
+  /* SAS options: a labelled button with a bigger glyph, so it's easy to find in the head */
+  .sq-opts { display: inline-flex; align-items: center; gap: 5px; font-weight: var(--font-weight-semibold, 600); }
+  .sq-opts .sq-opts-icon { font-size: 1.45em; line-height: 1; }
   .sq-onerr { display: inline-flex; align-items: center; gap: 3px; font-size: var(--s2-fs-xs); color: var(--s2-text-2); white-space: nowrap; }
   /* Run history panel */
   .sq-hist .list { max-height: 260px; }
@@ -228,6 +231,8 @@ const state = {
   streamId: null,                // the statement running now (streamed): what Stop cancels
   batch: null,                   // Run all: {items: [{sql, write, status, result, error}], sel, stop}
   continueOnError: false,        // Run all keeps going after a failed statement
+  prefs: {},                     // Settings for a new tab (sql_editor_state): default database, capture, continue on error
+  pendingMs: null,               // a statement still running before its first row: how long so far
   historyCount: 0, recent: [],   // run history size and recent files (both kept by the server)
   picked: new Map(),             // "db\u0000table" -> Set of ticked column names (tree)
   editorFrac: 0.42,
@@ -1296,6 +1301,20 @@ function useStatement(sql) {
   return { kind: "use", sql, database: db, columns: [], rows: [], has_result_set: false, row_count: 0, elapsed_ms: 0, warnings: [] };
 }
 
+// A statement that hasn't returned anything after ~20 s answers "pending" (an app's tool call may take at most 60 s):
+// ask again until its first rows, its end or its error. How long it may run is the Statement timeout setting.
+async function firstAnswer(tool, args) {
+  let data = await S2.callTool(tool, args);
+  try {
+    while (data?.pending) {
+      state.pendingMs = data.elapsed_ms ?? 0;
+      if (state.running && !state.batch) renderResults();
+      data = await S2.callTool("sql_editor_wait", { stream_id: data.stream_id, max_rows: args.max_rows ?? PAGE_ROWS });
+    }
+  } finally { state.pendingMs = null; }
+  return data;
+}
+
 // sql / database default to the statement at the cursor and the editor's
 // database (history's Run passes its own).
 async function run(sql = statementAtCursor(), database = state.database, lang = state.language) {
@@ -1312,7 +1331,7 @@ async function run(sql = statementAtCursor(), database = state.database, lang = 
     else {
       const prev = isStream(state.result) ? state.result.stream_id : null;
       state.streamId = newStreamId();
-      const data = await S2.callTool("sql_editor_query", { sql, database, max_rows: PAGE_ROWS, stream_id: state.streamId, replaces: prev, ...runSource() });
+      const data = await firstAnswer("sql_editor_query", { sql, database, max_rows: PAGE_ROWS, stream_id: state.streamId, replaces: prev, ...runSource() });
       if (data.needs_confirmation) state.confirm = { sql, database };
       else { accept(data); historyChanged(); }
     }
@@ -1595,7 +1614,7 @@ async function runConfirmed() {
   state.streamId = newStreamId();
   renderResults(); renderHeader();
   try {
-    accept(await S2.callTool("sql_editor_execute", { sql, database, max_rows: PAGE_ROWS, stream_id: state.streamId, replaces: prev, ...runSource() }));
+    accept(await firstAnswer("sql_editor_execute", { sql, database, max_rows: PAGE_ROWS, stream_id: state.streamId, replaces: prev, ...runSource() }));
     if (SCHEMA_DDL.test(sql) && database) loadSchema(database, true);
   } catch (e) {
     state.error = cleanError(e); report(sql, state.error.message);
@@ -1666,7 +1685,7 @@ async function runBatch(statements, writes) {
         if (data.error) throw new Error(data.error);
         if (SCHEMA_DDL.test(it.sql) || data.plain_sas) ddl = true;
       } else {
-        const data = await S2.callTool(it.write ? "sql_editor_execute" : "sql_editor_query",
+        const data = await firstAnswer(it.write ? "sql_editor_execute" : "sql_editor_query",
           { sql: it.sql, database, max_rows: PAGE_ROWS, stream_id: newStreamId(), ...runSource() });
         if (data.needs_confirmation) throw new Error("This statement changes data or schema; run it on its own (Ctrl+Enter) to confirm it.");
         it.result = data;
@@ -1841,6 +1860,8 @@ function renderResults() {
          state.sasRun ? h("span", { class: "sq-sasrun" }, ...runStatusParts().slice(1)) : null]
       : state.sasRun ? [h("span", { class: "sq-sasrun" }, ...runStatusParts())]
       : [h("span", { class: "s2-spinner" }), ` ${S2.runningText("s2")}`,
+         state.pendingMs ? h("span", { class: "s2-faint", title: "Still running on the cluster; it is stopped after the Statement timeout (Settings)" },
+           ` ${secsText(state.pendingMs)} so far`) : null,
          state.streamId ? h("button", { class: "s2-btn ghost", title: "Cancel the query on the cluster", onclick: (e) => { e.currentTarget.disabled = true; stopStream(state.streamId); } }, "Stop") : null,
          S2.engineChip("s2", connFor("s2"))]));
     return;
@@ -2294,8 +2315,9 @@ function renderHeader() {
     (libList ?? []).map((l) => h("option", { value: l.name, selected: l.name === curLib() },
       `${l.name}${l.singlestore ? ` → ${l.badge ?? "S2"}${l.database ? `:${l.database}` : ""}` : ""}`)),
     curLib() && !(libList ?? []).some((l) => l.name === curLib()) ? h("option", { value: curLib(), selected: true }, curLib()) : null) : null;
-  const optsBtn = isSas() ? h("button", { class: "s2-btn ghost", "aria-pressed": String(!sasPanel.hidden), "aria-label": "SAS options",
-    title: "SAS options: OUTOBS, NOEXEC, FEEDBACK (PROC SQL), Show pushdown, SAS session", onclick: () => toggleSasPanel() }, "⚙") : null;
+  const optsBtn = isSas() ? h("button", { class: "s2-btn sq-opts", "aria-pressed": String(!sasPanel.hidden), "aria-label": "SAS options",
+    title: "SAS options: OUTOBS, NOEXEC, FEEDBACK (PROC SQL), Show pushdown, Capture SingleStore SQL, SAS session (defaults for new tabs: Settings)",
+    onclick: () => toggleSasPanel() }, h("span", { class: "sq-opts-icon", "aria-hidden": "true" }, "⚙"), "SAS options") : null;
   headEl.replaceChildren(...[
     h("h1", { class: "s2-title" }, "SQL Editor"),
     h("button", { class: "s2-btn ghost", "aria-pressed": String(state.treeOpen), title: "Show or hide the schema tree",
@@ -3229,7 +3251,13 @@ async function restoreEditor(incomingSql) {
   tab.id = saved?.tab_id ?? tab.id;  // without a tab from the workspace: the active tab, from now on this page's own
   state.recent = saved?.recent ?? [];
   state.historyCount = saved?.history_count ?? 0;
+  state.prefs = saved?.prefs ?? {};
   if (saved?.draft && !view.state.doc.length) await restoreDraft(saved.draft);
+  else if (!saved?.draft) {
+    // A new tab: Settings' defaults (each tab can change them; they're kept in its draft from then on).
+    if (state.prefs.capture === false) state.sasOpts.capture = false;
+    if (state.prefs.continue_on_error) state.continueOnError = true;
+  }
   // SQL Claude (or a browser link) opened the editor with: below the draft,
   // unless the draft already holds it (reopening the same chat message).
   if (incomingSql && !view.state.doc.toString().includes(incomingSql.trim())) placeSql(incomingSql);
@@ -3264,7 +3292,8 @@ await S2.connect({
         restoredDb = d?.database && state.databases.includes(d.database) ? d.database : null;
         if (view.state.doc.toString() !== (d?.sql ?? before)) setTimeout(scheduleDraftSave);
       }
-      chooseDatabase(data.database ?? restoredDb ?? state.databases.find((d) => !SYSTEM.has(d)) ?? null);
+      const preferred = state.prefs?.default_database && state.databases.includes(state.prefs.default_database) ? state.prefs.default_database : null;
+      chooseDatabase(data.database ?? restoredDb ?? preferred ?? state.databases.find((d) => !SYSTEM.has(d)) ?? null);
       S2.updateModelContext(`SQL Editor ${editorId}${tab.label ? ` (tab ${tab.label})` : ""} is open on database ${state.database ?? "default"}. Send SQL or answers to it with sql_editor_reply (editor_id "${editorId}").`);
     } catch (e) {
       state.error = cleanError(e);

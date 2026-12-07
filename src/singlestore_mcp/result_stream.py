@@ -11,6 +11,12 @@ Memory is bounded: a result keeps at most ``MAX_ROWS`` rows and about
 under ``TOTAL_BYTES`` (the least recently used finished ones are dropped).
 A result nobody asked about for ``IDLE_SECONDS`` is dropped too.
 
+Statement timeout (Settings: "Statement timeout", ``settings_store.statement_timeout_s``): a statement still
+running or loading after that long is stopped like Stop does (KILL QUERY on its own connection after the
+PROCESSLIST check, then the reader stops), and the result says so in ``error`` / ``timed_out``; the rows read so far
+stay. The clock is the stream's own (a watchdog thread), not a socket read timeout: a long query on a healthy
+connection must never look like a dead one (netguard's keepalive tells those apart, see netguard.py).
+
 Stop: KILL QUERY on the statement's connection, sent only after checking on
 PROCESSLIST that this connection still runs this very statement (connection
 ids are per aggregator), plus closing the stream.
@@ -32,11 +38,12 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
+from . import settings_store
 from .db import db
 
 FIRST_PAGE = 1000
 CHUNK = 1000
-MAX_ROWS = max(1000, int(os.environ.get("SINGLESTORE_MCP_EDITOR_MAX_ROWS", "100000")))
+MAX_ROWS = max(1000, int(os.environ.get("SINGLESTORE_MCP_EDITOR_MAX_ROWS", "100000")))  # the default (Settings: sql.max_rows)
 MAX_BYTES = 128 * 1024 * 1024
 TOTAL_BYTES = 384 * 1024 * 1024
 PAGE_BYTES = 2 * 1024 * 1024   # one page sent to the browser
@@ -66,7 +73,9 @@ class Stream:
         self.bytes = 0
         self.done = False
         self.capped = False      # more rows exist than were kept (MAX_ROWS / MAX_BYTES)
-        self.stopped = False     # the user pressed Stop
+        self.stopped = False     # the user pressed Stop (or the statement timeout did)
+        self.timed_out = False   # stopped by the statement timeout
+        self.timeout_s: float | None = None
         self.error: BaseException | None = None
         self.started = time.perf_counter()
         self.first_ms: float | None = None
@@ -114,6 +123,8 @@ class Stream:
         finally:
             gen.close()  # stops reading: the rest is drained or the connection closed (db.stream)
             with self.cond:
+                if self.timed_out and self.error is None:
+                    self.error = StatementTimeout(self.timeout_s or 0)
                 self.done = True
                 self.total_ms = self._ms()
                 if self.first_ms is None:
@@ -129,6 +140,8 @@ class Stream:
 
     def _set_conn(self, conn_id: int) -> None:
         self.conn_id = conn_id
+        if self.stopped:  # stopped (or timed out) before the statement was sent: don't send it at all
+            raise _StoppedEarly("stopped before the statement was sent")
 
     def _set_rowcount(self, n: int | None) -> None:
         self.affected = n if isinstance(n, int) and n >= 0 else None
@@ -156,6 +169,8 @@ class Stream:
                 "done": self.done,
                 "capped": self.capped,
                 "stopped": self.stopped,
+                "timed_out": self.timed_out,
+                "timeout_s": self.timeout_s,
                 "error": _error_text(self.error) if self.error else None,
                 "first_ms": self.first_ms,
                 "total_ms": self.total_ms,
@@ -178,12 +193,14 @@ class Stream:
                 out.append(r)
             return out
 
-    def stop(self) -> bool:
-        """Stop reading; cancel the statement on the cluster if it's still running. True if it was running."""
+    def stop(self, timed_out: bool = False) -> bool:
+        """Stop reading; cancel the statement on the cluster if it's still running. True if it was running.
+        ``timed_out``: the statement timeout stopped it (the result then carries a StatementTimeout error)."""
         with self.cond:
             if self.done:
                 return False
             self.stopped = True
+            self.timed_out = self.timed_out or timed_out
             self.cond.notify_all()
             conn_id = self.conn_id
         if conn_id:
@@ -192,6 +209,42 @@ class Stream:
             except Exception:  # noqa: BLE001 - the reader stops at its next chunk anyway
                 pass
         return True
+
+
+class _StoppedEarly(RuntimeError):
+    """Stop came before the statement was sent (its connection is then given up, nothing ran)."""
+
+
+class StatementTimeout(TimeoutError):
+    """The statement ran longer than the SQL Editor's statement timeout and was stopped."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        super().__init__(f"Stopped after the statement timeout ({_duration(seconds)}); the rows read until then are "
+                         "kept. Change the limit in Settings → SQL Editor → Statement timeout (0 = no limit).")
+
+
+def _duration(seconds: float) -> str:
+    if seconds >= 3600 and seconds % 3600 == 0:
+        return f"{int(seconds // 3600)} h"
+    if seconds >= 60:
+        return f"{seconds / 60:g} min"
+    return f"{seconds:g} s"
+
+
+def row_limit() -> int:
+    """Rows a result keeps: Settings → SQL Editor → Max rows (SINGLESTORE_MCP_EDITOR_MAX_ROWS wins)."""
+    try:
+        return max(1000, int(settings_store.get("sql.max_rows")))
+    except Exception:  # noqa: BLE001 - a broken settings file never stops a query
+        return MAX_ROWS
+
+
+def _watch(s: "Stream") -> None:
+    """The statement timeout: stop ``s`` once it has run ``s.timeout_s`` (unless it finished first)."""
+    s.finished.wait(s.timeout_s)
+    if not s.done:
+        s.stop(timed_out=True)
 
 
 def _error_text(exc: BaseException) -> str:
@@ -224,17 +277,28 @@ def new_id() -> str:
     return "r" + secrets.token_hex(8)
 
 
-def start(sql: str, database: str | None, stream_id: str | None = None, max_rows: int = MAX_ROWS,
-          replaces: str | None = None, on_finish: Callable[[Stream], None] | None = None, write: bool = False) -> Stream:
+def start(sql: str, database: str | None, stream_id: str | None = None, max_rows: int | None = None,
+          replaces: str | None = None, on_finish: Callable[[Stream], None] | None = None, write: bool = False,
+          timeout_s: float | None | bool = True) -> Stream:
     """Start reading ``sql`` in the background. ``replaces``: the tab's previous result, stopped and dropped.
-    ``write``: a confirmed write (sent once, no session row limit)."""
+    ``write``: a confirmed write (sent once, no session row limit). ``max_rows``: at most the Max rows setting.
+    ``timeout_s``: stop it after this many seconds (True: the Statement timeout setting; None / False: no limit)."""
+    limit = row_limit()
+    if max_rows is not None:
+        limit = min(int(max_rows), limit)
+    if timeout_s is True:
+        try:
+            timeout_s = settings_store.statement_timeout_s()
+        except Exception:  # noqa: BLE001 - a broken settings file never stops a query
+            timeout_s = None
     stream_id = stream_id or new_id()
     if not _ID.match(stream_id):
         raise ValueError("stream_id: 6-64 letters, digits, - or _")
     if replaces:
         drop(replaces)
-    s = Stream(stream_id, sql, database, max(1, min(int(max_rows), MAX_ROWS)), write=write)
+    s = Stream(stream_id, sql, database, max(1, limit), write=write)
     s.on_finish = on_finish
+    s.timeout_s = float(timeout_s) if timeout_s else None
     with _lock:
         old = _streams.pop(stream_id, None)
         _streams[stream_id] = s
@@ -242,6 +306,8 @@ def start(sql: str, database: str | None, stream_id: str | None = None, max_rows
         old.stop()
     _enforce_limits()
     threading.Thread(target=s._run, name=f"stream-{stream_id}", daemon=True).start()
+    if s.timeout_s:
+        threading.Thread(target=_watch, args=(s,), name=f"stream-timeout-{stream_id}", daemon=True).start()
     return s
 
 
