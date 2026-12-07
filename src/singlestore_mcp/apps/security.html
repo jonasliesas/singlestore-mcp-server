@@ -266,7 +266,7 @@ function usersTab() {
       h("label", { class: "s2-small s2-muted" }, "Unused after ",
         h("select", { class: "s2-input", onchange: (e) => { state.unusedDays = Number(e.target.value); load("users"); } },
           [30, 60, 90, 180, 365].map((n) => h("option", { value: String(n), selected: n === state.unusedDays }, `${n} days`)))),
-      actBtn("+ New user", { action: "create_user", host: "%" }, { cls: "primary" })),
+      actBtn("+ New user", { action: "create_user", host: "%", auth: "password" }, { cls: "primary" })),
     capNotice(),
     h("div", { class: "sc-notice" },
       `"Unused" reads the local Query History store (${hist.source ?? "this connection"}): ${hist.note ?? ""} `,
@@ -300,8 +300,13 @@ function grantsBlock(lines) {
     h("button", { class: "s2-btn", onclick: (e) => { e.stopPropagation(); S2.copy(text, "Grants copied"); } }, "Copy"));
 }
 
+// USERS.TYPE: NATIVE = a password user; anything else (JWT seen on 9.0) signs in without a password set here.
+const noPassword = (type) => Boolean(type) && String(type).toUpperCase() !== "NATIVE";
 function pwCell(u) {
-  if (String(u.type).toUpperCase() === "JWT") return h("span", { class: "s2-faint", title: "JWT users sign in with a token" }, "JWT");
+  if (noPassword(u.type)) {
+    const t = String(u.type).toUpperCase();
+    return h("span", { class: "s2-faint", title: t === "JWT" ? "JWT users sign in with a token" : `${t} users sign in without a password set here` }, t);
+  }
   const age = u.password_age_days;
   const exp = u.password_expires_in_s;
   return h("span", { title: `Password changed ${fmt.dateTime(u.password_updated)}` },
@@ -403,6 +408,7 @@ function userDetail(u) {
       "Couldn't read: " + Object.entries(d.errors).map(([a, b]) => `${a} (${b})`).join("; ")) : null,
     h("div", { style: { marginTop: "8px", display: "flex", gap: "6px", flexWrap: "wrap" } },
       actBtn("Grant privileges…", { action: "grant", grantee_type: "user", user: d.user, host: d.host, level: "database" }),
+      actBtn("Copy user…", { action: "copy_user", source_user: d.user, source_host: d.host, host: "%", auth: "password" }),
       actBtn("Add to group…", { action: "grant_group", user: d.user, host: d.host }),
       d.groups.map((g) => actBtn(`Remove from ${g}…`, { action: "revoke_group", user: d.user, host: d.host, group: g })),
       actBtn("Default pool…", { action: "set_default_pool", user: d.user, host: d.host, pool: d.default_pool ?? "" }),
@@ -415,7 +421,7 @@ function userDetail(u) {
 // Account: lock status, failed-login lockout, REQUIRE SSL, and the buttons that change them (and the password).
 function accountBlock(d) {
   const isLocked = String(d.account_status).toUpperCase() === "LOCKED";
-  const jwt = String(d.type).toUpperCase() === "JWT";
+  const jwt = noPassword(d.type);  // no password to change (JWT and the other plugins)
   const me = state.cap?.me && state.cap.me.user === d.user && state.cap.me.host === d.host;
   const who = { user: d.user, host: d.host };
   return [
@@ -722,8 +728,11 @@ const CAP_OF = { create_user: "users", drop_user: "users", grant: "grants", revo
   grant_group: "roles", revoke_group: "roles", create_pool: "create_pool", alter_pool: "alter_pool", drop_pool: "drop_pool",
   set_default_pool: "alter_user", grant_pool: "pool_grants", revoke_pool: "pool_grants", change_password: "alter_user",
   lock_user: "alter_user", unlock_user: "alter_user", set_login_policy: "alter_user", set_require: "alter_user", grant_view: "grants",
-  drop_view: "grants" };
-const PASSWORD_ACTIONS = new Set(["create_user", "change_password"]);
+  drop_view: "grants", copy_user: "users" };
+const PASSWORD_ACTIONS = new Set(["create_user", "change_password", "copy_user"]);
+// create_user / copy_user take a password only with Authentication = Password (JWT, Kerberos, PAM and SAML users have none here).
+const needsPw = () => Boolean(chg) && PASSWORD_ACTIONS.has(chg.action.action)
+  && (chg.action.action === "change_password" || (chg.action.auth ?? "password") === "password");
 const TITLES = { create_user: "Create user", drop_user: "Drop user", grant: "Grant privileges", revoke: "Revoke privileges",
   revoke_all: "Revoke all privileges", create_role: "Create role", drop_role: "Drop role", create_group: "Create group",
   drop_group: "Drop group", grant_role: "Grant role to group", revoke_role: "Revoke role from group", grant_group: "Add user to group",
@@ -731,7 +740,7 @@ const TITLES = { create_user: "Create user", drop_user: "Drop user", grant: "Gra
   drop_pool: "Drop resource pool", set_default_pool: "Set default resource pool", grant_pool: "Grant resource pool usage",
   revoke_pool: "Revoke resource pool usage", change_password: "Change password", lock_user: "Lock account",
   unlock_user: "Unlock account", set_login_policy: "Failed-login lockout", set_require: "Require TLS (SSL)",
-  grant_view: "Grant columns (through a view)", drop_view: "Drop view" };
+  grant_view: "Grant columns (through a view)", drop_view: "Drop view", copy_user: "Copy user (same rights)" };
 const POOL_LABELS = { MEMORY_PERCENTAGE: "Memory %", QUERY_MEMORY_PERCENTAGE: "Per-query memory %", QUERY_TIMEOUT: "Query timeout (s, ×5)",
   SOFT_CPU_LIMIT_PERCENTAGE: "Soft CPU limit %", HARD_CPU_LIMIT_PERCENTAGE: "Hard CPU limit %", MAX_CONCURRENCY: "Max concurrency (0 = no limit)",
   MAX_QUEUE_DEPTH: "Max queue depth" };
@@ -804,7 +813,7 @@ function openChange(action) {
     spellcheck: "false", oninput: () => { updateRun(); updatePwHint(); } });
   if (pwInput) pwInput.value = "";
   if (pwInput2) pwInput2.value = "";
-  pwInput = PASSWORD_ACTIONS.has(a.action) ? pwField(a.action === "create_user" ? "Password" : "New password") : null;
+  pwInput = PASSWORD_ACTIONS.has(a.action) ? pwField(a.action === "change_password" ? "New password" : "Password") : null;
   pwInput2 = a.action === "change_password" ? pwField("Repeat the new password") : null;
   if (a.database && (a.level === "table" || a.action === "grant_view")) loadChgTables();
   if (a.action === "grant_view" && a.database && a.table) { loadChgColumns(); loadChgViews(); }
@@ -883,7 +892,7 @@ function selectF(key, label, options, onchange) {
 function userF(label = "User") {
   const a = chg.action;
   const cur = a.user != null ? JSON.stringify([a.user, a.host ?? "%"]) : "";
-  const users = [...(state.cap?.pick.users ?? []), ...madeInScript("create_user")
+  const users = [...(state.cap?.pick.users ?? []), ...madeInScript("create_user"), ...madeInScript("copy_user")
     .filter((m) => !(state.cap?.pick.users ?? []).some((u) => u.user === m.user && u.host === (m.host ?? "%")))
     .map((m) => ({ user: m.user, host: m.host ?? "%", script: true }))];
   return fld(label, h("select", { class: "s2-input", "aria-label": label, onchange: (e) => {
@@ -1021,13 +1030,67 @@ function viewFields() {
   ];
 }
 
+// ---- new users: how they sign in (Password, JWT, Kerberos, PAM, SAML – from security_admin_capabilities) and
+// "same rights as" another user (copy_user).
+const authMethods = () => state.cap?.auth_methods ?? [{ auth: "password", label: "Password" }];
+const curAuth = () => authMethods().find((m) => m.auth === (chg.action.auth ?? "password")) ?? authMethods()[0];
+function authF() {
+  return selectF("auth", "Authentication", authMethods().map((m) => [m.auth, m.label + (m.setup?.ready === false ? " (not set up here)" : "")]), (v) => {
+    if (v === "jwt") chg.action.require = "SSL";  // mandatory for JWT users (docs)
+    if (v !== (chg.action.auth ?? "password")) chg.action.auth_string = "";
+    setField("auth", v);
+  });
+}
+function userNameF() {
+  const jwt = curAuth()?.auth === "jwt";
+  return textF("user", jwt ? "User name (as in the token)" : "User name",
+    jwt ? "e.g. jonas.lie-nielsen@sas.com (exact case)" : "");
+}
+// The password field (Password) or the AS string (Kerberos principal, PAM service); JWT and SAML need neither.
+function signInF() {
+  const m = curAuth();
+  if (m.auth === "password") return [fld("Password (never shown or stored)", pwInput)];
+  return m.as ? [textF("auth_string", m.as, m.as_hint ?? "")] : [];
+}
+function authNoteF() {
+  const m = curAuth();
+  if (!m || m.auth === "password") return null;
+  return h("div", { class: "sc-f wide" }, h("div", { class: `sc-notice${m.setup?.ready === false ? " warn" : ""}`, "aria-label": "Authentication note" },
+    `${m.note} `, m.setup?.summary ? h("div", { style: { marginTop: "4px" } }, m.setup.summary) : null,
+    m.docs ? h("button", { class: "s2-btn ghost sc-mini", title: m.docs, onclick: () => openDocs(m.docs) }, `${m.label} docs`) : null));
+}
+function sourceF(optional) {
+  const a = chg.action;
+  const cur = a.source_user ? JSON.stringify([a.source_user, a.source_host ?? "%"]) : "";
+  const label = optional ? "Same rights as (optional)" : "Same rights as";
+  return fld(label, h("select", { class: "s2-input", "aria-label": "Same rights as", onchange: (e) => {
+    const [u, hst] = e.target.value ? JSON.parse(e.target.value) : [null, null];
+    chg.action.source_host = hst;
+    chg.action.action = u ? "copy_user" : "create_user";
+    if (!u) delete chg.action.source_host;
+    setField("source_user", u);
+  } }, h("option", { value: "" }, optional ? "Nobody (grant privileges later)" : "No one: a plain new user"),
+    (state.cap?.pick.users ?? []).map((u) => {
+      const v = JSON.stringify([u.user, u.host]);
+      return h("option", { value: v, selected: v === cur }, `${u.user}@${u.host}${u.me ? " (you)" : u.admin ? " (admin)" : ""}`);
+    })));
+}
+
 function formFields() {
   const a = chg.action;
   const userFixed = () => fixed("User", `${a.user}@${a.host ?? "%"}`);
   const userPick = () => (a.user != null && chg.fixedUser ? userFixed() : userF());
   switch (a.action) {
-    case "create_user": return [textF("user", "User name"), textF("host", "Host", "% = any host"), fld("Password (never shown or stored)", pwInput),
-      poolF("default_pool", "Default resource pool (optional)"), requireF(true), ...policyF()];
+    case "create_user": return [authF(), userNameF(), textF("host", "Host", "% = any host"), ...signInF(), sourceF(true),
+      poolF("default_pool", "Default resource pool (optional)"), requireF(true), ...policyF(), authNoteF()];
+    case "copy_user": return [sourceF(false), authF(), userNameF(), textF("host", "Host", "% = any host"), ...signInF(),
+      poolF("default_pool", "Default resource pool (empty = as the source)"),
+      selectF("require", "Require TLS (SSL)", [["", "As the source"], ["SSL", "REQUIRE SSL: only TLS logins"], ["NONE", "REQUIRE NONE: TLS optional"]]),
+      authNoteF(),
+      h("div", { class: "sc-f wide" }, h("div", { class: "sc-notice", "aria-label": "Copy user note" },
+        "Creates the new user and gives it what the source user has directly: its privileges (WITH GRANT OPTION where it has it), "
+        + "its groups (and so their roles), resource pool usage, default pool, REQUIRE SSL and failed-login lockout. "
+        + "Never its password: the new user gets its own sign-in. The preview lists every statement."))];
     case "change_password": return [userPick(), fld("New password (never shown or stored)", pwInput), fld("Repeat it", pwInput2),
       h("span", { class: "sc-f s2-small", "aria-live": "polite", id: "pw-hint" })];
     case "lock_user": case "unlock_user": return [userPick()];
@@ -1076,7 +1139,7 @@ let runBtn = null;
 function ready() {
   if (!chg?.plan || chg.plan.blockers.length || chg.busy || chg.result?.ok) return false;
   if (chg.plan.allowed?.ok === false || chg.plan.needs_script) return false;
-  if (pwInput && !pwInput.value) return false;
+  if (needsPw() && pwInput && !pwInput.value) return false;
   if (pwInput2 && pwInput2.value !== pwInput.value) return false;
   return chg.plan.confirm.typed ? chg.typed.trim() === chg.plan.confirm.phrase : chg.ack;
 }
@@ -1095,7 +1158,7 @@ async function runChange() {
   renderChange();
   const args = { action: payload(), confirm: true };
   if (chg.plan.confirm.typed) args.typed_confirmation = chg.typed.trim();
-  if (pwInput) args.password = pwInput.value;
+  if (pwInput && needsPw()) args.password = pwInput.value;
   if (chg.action.action === "change_password" && chg.updateConn && chg.plan.connection?.can_update) args.update_connection = true;
   try {
     chg.result = await S2.callTool("security_change_apply", args);
@@ -1144,7 +1207,7 @@ function renderChange() {
               oninput: (e) => { chg.typed = e.target.value; updateRun(); } })]
           : h("label", { class: "sc-auto s2-small" }, h("input", { type: "checkbox", "aria-label": "I have checked the statements", checked: chg.ack,
               onchange: (e) => { chg.ack = e.target.checked; updateRun(); } }), `I've checked the statement${p.statements.length === 1 ? "" : "s"} above: run ${p.statements.length === 1 ? "it" : "them"}`),
-        pwInput && !pwInput.value ? h("span", { class: "s2-small s2-faint" }, "Enter the password first.") : null,
+        needsPw() && pwInput && !pwInput.value ? h("span", { class: "s2-small s2-faint" }, "Enter the password first.") : null,
         runBtn) : null,
       !p.blockers.length && !chg.result?.ok && runnable ? connectionBox(p) : null,
       !p.blockers.length && !chg.result?.ok ? scriptBar("chg") : null,
@@ -1256,7 +1319,7 @@ function scriptBar(where) {
       h("button", { class: "s2-btn", disabled: inBasket || chg?.scriptBusy, onclick: addToScript,
         title: "Collect this change in the script basket below, to hand over several changes as one script" },
         inBasket ? "In the script" : `Add to script${state.basket.length ? ` (${state.basket.length})` : ""}`),
-      PASSWORD_ACTIONS.has(chg?.action.action) ? h("span", { class: "s2-small s2-faint" }, "The script has '<set password>' instead of a password: the password field is never used for it.") : null),
+      needsPw() ? h("span", { class: "s2-small s2-faint" }, "The script has '<set password>' instead of a password: the password field is never used for it.") : null),
     saveForm(where),
     chg?.scriptErr ? S2.errorBox(chg.scriptErr) : null,
   ];

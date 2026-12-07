@@ -53,7 +53,10 @@ def security(tab: Tab | None = None) -> CallToolResult:
     "roles" (user -> group -> role -> privileges, and "who can access" a database or table) and "pools"
     (resource pool limits and live status, the workload manager queue with the limit each queued query waits
     for, and which users use which pool). Nothing is changed: where a change would help, the view shows SQL
-    the user can copy. Without ``tab``: the tab the user chose in Settings (default "users").
+    the user can copy. Users with the privileges make changes in the view themselves, previewed and confirmed there
+    (or written out as a SQL script): e.g. Users → "+ New user" with Authentication Password / JWT (IDENTIFIED WITH
+    authentication_jwt, for a user named like jonas@company.com) / Kerberos / PAM / SAML, and a user's "Copy user…"
+    for a new user with the same rights. Without ``tab``: the tab the user chose in Settings (default "users").
 
     The result includes ``browser_url``, which opens this view full-window in the user's browser: post it
     as a clickable link right under the app.
@@ -175,11 +178,16 @@ def security_change_plan(action: dict, pending: list[dict] | None = None) -> Cal
         action: {"action": one of create_user, drop_user, grant, revoke, revoke_all, create_role, drop_role,
             create_group, drop_group, grant_role, revoke_role, grant_group, revoke_group, create_pool, alter_pool,
             drop_pool, set_default_pool, grant_pool, revoke_pool, change_password, lock_user, unlock_user,
-            set_login_policy, set_require, grant_view, plus its fields: user, host, role, group,
+            set_login_policy, set_require, grant_view, drop_view, copy_user, plus its fields: user, host, role, group,
             grantee_type ("user"/"role"), privileges, database, table, with_grant_option, grant_option, pool,
             settings, default_pool, failed_login_attempts, password_lock_time (seconds; both 0 = off),
             require ("SSL"/"NONE"), columns and view (grant_view: a view with these columns of database.table,
-            SELECT granted on it – 9.0 has no column-level grants)}. Never a password.
+            SELECT granted on it – 9.0 has no column-level grants), auth (create_user / copy_user: "password" –
+            the default –, "jwt" = IDENTIFIED WITH authentication_jwt, REQUIRE SSL, the user name as in the token,
+            e.g. an email; "kerberos" / "pam" with auth_string = the Kerberos principal / the PAM service; "saml"),
+            source_user and source_host (copy_user: a new user – user, host, auth – with the same direct grants,
+            groups, resource pool usage, default pool, REQUIRE SSL and failed-login lockout as the source; never its
+            password)}. Never a password.
         pending: The changes already in the script basket (same shape), for a change that needs objects they
             create (the plan then says ``needs_script``).
     """
@@ -212,14 +220,15 @@ def security_change_apply(action: dict, confirm: bool = False, typed_confirmatio
     Refuses unless ``confirm`` is true: call it only after the user saw the plan (security_change_plan) and
     explicitly confirmed. Where the plan asks for it (DROP, revoke all, the connected user or an admin user),
     ``typed_confirmation`` must be the name the user typed. The plan is rebuilt from fresh cluster state first,
-    and blockers (lock-out, last admin) refuse the change. ``password`` (create_user, change_password) is sent as a
-    bound parameter and never returned, logged or stored.
+    and blockers (lock-out, last admin) refuse the change. ``password`` (create_user / copy_user with auth
+    "password", change_password) is sent as a bound parameter and never returned, logged or stored.
 
     Args:
         action: The same action object as for security_change_plan.
         confirm: Must be true: the user's explicit confirmation.
         typed_confirmation: The object name the user typed, when the plan requires it.
-        password: The new user's password (create_user) or the new password (change_password).
+        password: The new user's password (create_user / copy_user with auth "password") or the new password
+            (change_password). Not for JWT / Kerberos / PAM / SAML users.
         update_connection: Changing your own password: after it succeeded, also save the new password for the
             active saved connection in the OS credential store.
     """

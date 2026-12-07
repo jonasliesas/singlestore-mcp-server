@@ -3,7 +3,8 @@ the Cluster Monitor's data and the test capture's cluster reads replaced by fixe
 
     python offline_studio.py   -> prints the base URL (http://127.0.0.1:<port>/<token>/), serves until killed
 
-Only for pages whose data comes from those functions (Query History, Cluster Monitor's Queries tab)."""
+Only for pages whose data comes from those functions (Query History, Cluster Monitor's Queries tab; with
+OFFLINE_SECURITY=1 also the Security view's Users tab and change previews)."""
 
 from __future__ import annotations
 
@@ -111,7 +112,79 @@ class FakeCluster:
         raise RuntimeError(f"offline: {sql[:80]}")
 
 
+# OFFLINE_SECURITY=1: the Security view's Users tab, user detail and change previews from a fixed cluster state
+# (connected as admin; bob has database / table grants, a group, a pool, REQUIRE SSL; JWT is set up). Applying a change
+# fails: these tests only preview.
+def _sec_ctx() -> dict[str, Any]:
+    from singlestore_mcp.security import grantee
+
+    me, bob = grantee("admin", "%"), grantee("bob", "%")
+    return {
+        "me": {"user": "admin", "host": "%"},
+        "users": {me: {"user": "admin", "host": "%", "connections": 1, "default_pool": None, "type": "NATIVE", "status": "OPEN"},
+                  bob: {"user": "bob", "host": "%", "connections": 0, "default_pool": "etl", "type": "NATIVE", "status": "OPEN",
+                        "failed_login_attempts": 0, "password_lock_time": 0}},
+        "users_readable": True, "ssl": {bob}, "my_tls": True, "sync_permissions": "ON",
+        "global": {me: {"SUPER", "CREATE USER", "SELECT"}, bob: {"USAGE"}}, "grantable": {me: True},
+        "schema": {bob: {"SASDP": {"SELECT", "INSERT", "GRANT OPTION"}}}, "table": {bob: {("SASDP", "CARS"): {"UPDATE"}}},
+        "user_groups": {bob: {"analysts"}}, "group_roles": {"analysts": {"reader"}}, "roles": {"reader"},
+        "groups": {"analysts"}, "role_privs": {"reader": {("SASDP", None): {"SELECT"}}},
+        "pools": {"default_pool": {}, "system_auto": {}, "system_optimizer_pool": {}, "etl": {}},
+        "pool_grants": [(bob, "etl")], "databases": {"SASDP"},
+        "my_grants": ["GRANT SUPER, CREATE USER, SELECT ON *.* TO 'admin'@'%' WITH GRANT OPTION"], "my_roles": set(),
+        "cpu_mode": "SOFT", "transfer_mode": None,
+        "auth_vars": {"jwks_endpoint": "https://login.example/keys", "jwks_username_field": "upn", "jwks_require_audience": "",
+                      "jwt_auth_config_file": None, "gssapi_keytab_path": None, "gssapi_principal_name": None},
+    }
+
+
+def _sec_users(unused_days: int = 90) -> dict[str, Any]:
+    base = {"connections": 0, "is_local": False, "created": NOW, "password_updated": NOW, "password_age_days": 1,
+            "password_expires_in_s": None, "failed_login_attempts": 0, "password_lock_time": 0, "account_status": "OPEN",
+            "comment": None, "roles": [], "require_ssl": False, "global_privileges": [], "role_global_privileges": [],
+            "schema_grants": 0, "table_grants": 0, "last_seen": None, "history_queries": 0, "unused": None, "flags": [],
+            "all_checked": True}
+    return {"generated_at": NOW, "mode": "cluster", "me": {"user": "admin", "host": "%"}, "unused_days": unused_days,
+            "password_expiration_seconds": None, "errors": {},
+            "history": {"oldest": None, "covers_days": None, "stored": 0, "source": "offline", "error": None, "note": ""},
+            "users": [{**base, "user": "admin", "host": "%", "type": "NATIVE", "default_pool": None, "groups": [],
+                       "global_privileges": ["CREATE USER", "SELECT", "SUPER"], "flags": ["super", "grant_option", "any_host"]},
+                      {**base, "user": "bob", "host": "%", "type": "NATIVE", "default_pool": "etl", "groups": ["analysts"],
+                       "roles": ["reader"], "require_ssl": True, "schema_grants": 3, "table_grants": 1, "flags": ["any_host"]},
+                      {**base, "user": "Jonas.Lie-Nielsen@sas.com", "host": "%", "type": "JWT", "default_pool": None,
+                       "groups": [], "require_ssl": True, "flags": ["any_host", "require_ssl"]}]}
+
+
+def _sec_detail(user: str, host: str | None = None) -> dict[str, Any]:
+    host = host or "%"
+    bob = user == "bob"
+    return {"user": user, "host": host, "grantee": f"'{user}'@'{host}'", "type": "JWT" if "@" in user else "NATIVE",
+            "default_pool": "etl" if bob else None, "account_status": "OPEN", "require_ssl": bob, "failed_login_attempts": 0,
+            "password_lock_time": 0, "connections": 0, "groups": ["analysts"] if bob else [],
+            "chain": [("analysts", "reader")] if bob else [],
+            "effective": [{"privilege": "SELECT", "object": "SASDP.*", "scope": "database", "how": ["direct"], "grantable": True}] if bob else [],
+            "resource_pools": [{"pool": "etl", "privilege": "USAGE"}] if bob else [],
+            "show_grants": [f"GRANT USAGE ON *.* TO '{user}'@'{host}'"], "errors": {}}
+
+
+def _no_change(*a: Any, **k: Any) -> Any:
+    raise RuntimeError("offline: no changes")
+
+
+def _offline_security() -> None:
+    from singlestore_mcp import security as sec
+    from singlestore_mcp import security_admin as adm
+
+    adm.load_context = _sec_ctx
+    adm._connection_label = lambda: "Offline (offline:3306)"
+    adm.db.execute = _no_change  # type: ignore[method-assign]
+    sec.collect_users = _sec_users
+    sec.user_privileges = _sec_detail
+
+
 def main() -> None:
+    if os.environ.get("OFFLINE_SECURITY"):
+        _offline_security()
     from singlestore_mcp import saved_sql, server_impl, trace_guard
     from singlestore_mcp.apps import cluster_monitor, query_history
     from singlestore_mcp.apps.browser_view import BrowserView
