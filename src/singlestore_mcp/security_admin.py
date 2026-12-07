@@ -370,11 +370,15 @@ def capabilities(ctx: dict[str, Any]) -> dict[str, Any]:
     has = (lambda p: allp or "SUPER" in privs or p in privs)
     go = grant_option or "SUPER" in privs
 
+    script_only = change_mode() == "script"
+
     def cap(ok: bool, why: str) -> dict[str, Any]:
+        if script_only:  # Settings can only make it stricter: nothing runs, whatever the privileges
+            return {"ok": False, "reason": SCRIPT_ONLY}
         return {"ok": bool(ok), "reason": None if ok else why}
 
     return {
-        "me": ctx["me"],
+        "me": ctx["me"], "change_mode": "script" if script_only else "confirm",
         "global_privileges": sorted(privs), "grant_option": go,
         "users": cap(has("CREATE USER"), "Creating and dropping users needs the CREATE USER privilege."),
         "grants": cap(go, "GRANT and REVOKE need the grant option (WITH GRANT OPTION) on a scope that covers the object."),
@@ -1170,7 +1174,24 @@ def _drop_view_allowed(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str,
     return {"ok": True, "reason": None}
 
 
+SCRIPT_ONLY = ("Settings → Security → Security changes is \"SQL script only\": nothing runs from the Security view, "
+               "changes become a SQL script.")
+
+
+def change_mode() -> str:
+    """``confirm`` (run what the privileges allow after the user confirmed) or ``script`` (Settings: SQL script only).
+    A settings file that can't be read counts as ``script``: the setting may only make things stricter."""
+    try:
+        from . import settings_store
+
+        return "script" if settings_store.get("security.change_mode") == "script" else "confirm"
+    except Exception:  # noqa: BLE001
+        return "script"
+
+
 def _allowed(ctx: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    if change_mode() == "script":
+        return {"ok": False, "reason": SCRIPT_ONLY}
     if _own_password(ctx, action):  # SET PASSWORD for yourself needs no privilege
         return {"ok": True, "reason": None}
     if action.get("action") == "drop_view":

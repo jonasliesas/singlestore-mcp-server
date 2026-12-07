@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import security as sec
 from .. import security_admin as adm
+from .. import settings_store
 from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
 
 URI = "ui://singlestore/security.html"
@@ -39,12 +40,12 @@ def _audit_summary(d: dict) -> str:
 
 
 _TAB_SUMMARY = {"users": sec.users_summary, "roles": sec.roles_summary, "pools": sec.pools_summary, "audit": _audit_summary}
-_TAB_COLLECT = {"users": lambda: sec.collect_users(), "roles": sec.collect_roles, "pools": sec.collect_pools,
+_TAB_COLLECT = {"users": lambda: sec.collect_users(settings_store.get("security.unused_days")), "roles": sec.collect_roles, "pools": sec.collect_pools,
                 "audit": adm.audit_status}
 
 
 @apps.tool(resource_uri=URI, title="Security", annotations=READ_ONLY)
-def security(tab: Tab = "users") -> CallToolResult:
+def security(tab: Tab | None = None) -> CallToolResult:
     """Open the Security view of the SingleStore cluster (read-only).
 
     Tabs: "users" (every user with type, lock status, password age and expiry, default resource pool, groups,
@@ -52,13 +53,14 @@ def security(tab: Tab = "users") -> CallToolResult:
     "roles" (user -> group -> role -> privileges, and "who can access" a database or table) and "pools"
     (resource pool limits and live status, the workload manager queue with the limit each queued query waits
     for, and which users use which pool). Nothing is changed: where a change would help, the view shows SQL
-    the user can copy.
+    the user can copy. Without ``tab``: the tab the user chose in Settings (default "users").
 
     The result includes ``browser_url``, which opens this view full-window in the user's browser: post it
     as a clickable link right under the app.
     """
+    tab = tab or settings_store.get("security.default_tab")
     data = _TAB_COLLECT[tab]()
-    payload = {"kind": "tab", "tab": tab, "data": data}
+    payload = {"kind": "tab", "tab": tab, "data": data, "prefs": settings_store.security_prefs()}
     summary = with_browser_link(_TAB_SUMMARY[tab](data), payload, "security", {"tab": tab})
     return tool_result(summary, payload)
 
@@ -76,7 +78,7 @@ def who_can_access(database: str, table: str | None = None) -> CallToolResult:
         table: Optional table in that database.
     """
     data = sec.who_can_access(database, table)
-    payload = {"kind": "who", "tab": "roles", "data": data}
+    payload = {"kind": "who", "tab": "roles", "data": data, "prefs": settings_store.security_prefs()}
     summary = with_browser_link(sec.who_summary(data), payload, "security", {"tab": "roles"})
     return tool_result(summary, payload)
 
@@ -91,7 +93,7 @@ def user_privileges(user: str, host: str | None = None) -> CallToolResult:
         host: Host part ('%' etc.). Needed only when the name exists for several hosts.
     """
     data = sec.user_privileges(user, host)
-    payload = {"kind": "user", "tab": "users", "data": data}
+    payload = {"kind": "user", "tab": "users", "data": data, "prefs": settings_store.security_prefs()}
     summary = with_browser_link(sec.user_privileges_summary(data), payload, "security", {"tab": "users"})
     return tool_result(summary, payload)
 
@@ -103,7 +105,7 @@ def resource_pool_status() -> CallToolResult:
     users whose default pool it is. Read-only. Opens the Security view on the Resource pools tab."""
     data = sec.collect_pools()
     data.pop("history", None)
-    payload = {"kind": "tab", "tab": "pools", "data": data}
+    payload = {"kind": "tab", "tab": "pools", "data": data, "prefs": settings_store.security_prefs()}
     summary = with_browser_link(sec.pools_summary(data), payload, "security", {"tab": "pools"})
     return tool_result(summary, payload)
 

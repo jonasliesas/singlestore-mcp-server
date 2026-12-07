@@ -210,7 +210,9 @@ function render() {
   const kids = [
     h("div", { class: "s2-header" },
       h("div", {}, h("h1", { class: "s2-title" }, "Security"),
-        h("div", { class: "s2-subtitle" }, `${me ? `Connected as ${me.user}@${me.host} · ` : ""}${canRun()
+        h("div", { class: "s2-subtitle" }, `${me ? `Connected as ${me.user}@${me.host} · ` : ""}${state.cap?.change_mode === "script"
+          ? "SQL script only (Settings): changes are previewed and written to a SQL script, nothing runs here"
+          : canRun()
           ? "changes show the exact SQL first and run only after you confirm, or go into a SQL script"
           : canChange() ? "you can't run changes here: preview them and make a SQL script for a DBA"
           : "read-only: nothing is granted or changed from here; copy the SQL shown and run it yourself"}`)),
@@ -759,6 +761,11 @@ function capNotice() {
   if (state.capErr) return h("div", { class: "sc-notice warn" }, `Couldn't check what you may change, so changes are off: ${state.capErr.message ?? state.capErr}`);
   if (!state.cap || anyCap()) return null;
   const reasons = [...new Set(Object.values(CAP_OF).map((k) => state.cap[k]?.reason).filter(Boolean))];
+  if (state.cap.change_mode === "script") {
+    return h("div", { class: "sc-notice" }, "Security changes are set to “SQL script only” in Settings: nothing runs from here. "
+      + "Preview a change and make a SQL script of it (Copy SQL, Open in SQL Editor, Save as .sql, Add to script). ",
+      h("button", { class: "s2-btn ghost", onclick: () => S2.openView("settings") }, "Open Settings"));
+  }
   return h("div", { class: "sc-notice" }, `${state.cap.me.user}@${state.cap.me.host} can't run changes: ${reasons.join(" ")} `
     + "You can still preview a change and make a SQL script of it (Copy SQL, Open in SQL Editor, Save as .sql, Add to script) for a DBA to run.");
 }
@@ -766,7 +773,7 @@ function capNotice() {
 // Your own password can always be changed (SET PASSWORD needs no privilege).
 const isMe = (a) => Boolean(state.cap?.me) && a.user === state.cap.me.user && (a.host ?? "%") === state.cap.me.host;
 function capFor(a) {
-  return a.action === "change_password" && isMe(a) ? { ok: true } : state.cap?.[CAP_OF[a.action]];
+  return a.action === "change_password" && isMe(a) && state.cap?.change_mode !== "script" ? { ok: true } : state.cap?.[CAP_OF[a.action]];
 }
 
 // A change button: hidden until the capabilities are known. Without the privilege for this kind of change it still
@@ -1376,8 +1383,18 @@ function reportContext() {
   S2.updateModelContext(parts.join("\n"));
 }
 
+// Settings → Security: what the view opens with (each can still be changed here, for this visit).
+function applyPrefs(pr) {
+  if (!pr) return;
+  state.prefs = pr;
+  if ([30, 60, 90, 180, 365].includes(Number(pr.unused_days))) state.unusedDays = Number(pr.unused_days);
+  state.flags = new Set((pr.flags ?? []).filter((f) => FLAGS[f]));
+  state.onlyUsed = pr.only_groups_with_users !== false;
+  state.auto = pr.pools_auto_refresh !== false;
+}
 function accept(result) {
   const p = S2.resultData(result);
+  applyPrefs(p.prefs);
   if (p.kind === "user") {
     const d = p.data;
     state.tab = "users";
