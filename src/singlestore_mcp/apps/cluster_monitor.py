@@ -383,22 +383,35 @@ def cluster_monitor(tab: Literal["overview", "health", "queries", "memory", "dis
 
 # The opening result goes to Claude too (limit 50,000 characters); a busy 5 minutes of the plan cache passed that
 # (110 statements, 47 K). The view reads the whole list with cluster_monitor_data right after it opens.
-_MODEL_RECENT_CHARS = 20_000
+# Running queries too: 2026-12-07 a busy cluster's running list alone was 26 K, and the result 52 K.
+_MODEL_RECENT_CHARS = 18_000
+_MODEL_QUERIES_CHARS = 18_000
 _MODEL_SQL_CHARS = 2_000
 
 
-def _model_slice(data: dict[str, Any]) -> dict[str, Any]:
-    recent = data.get("recent") or []
-    if len(json.dumps(recent, default=str)) <= _MODEL_RECENT_CHARS:
-        return data
+def _fit(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]] | None:
+    """The rows (SQL cut to _MODEL_SQL_CHARS) that fit in ``limit`` characters, or None when all of them fit as they are."""
+    if len(json.dumps(rows, default=str)) <= limit:
+        return None
     kept, size = [], 0
-    for r in recent:
+    for r in rows:
         r = {**r, "sql": (r.get("sql") or "")[:_MODEL_SQL_CHARS]}
-        size += len(json.dumps(r, default=str))
-        if size > _MODEL_RECENT_CHARS:
+        size += len(json.dumps(r, default=str)) + 2  # + ", " between items
+        if size > limit:
             break
         kept.append(r)
-    return {**data, "recent": kept, "recent_partial": True}
+    return kept
+
+
+def _model_slice(data: dict[str, Any]) -> dict[str, Any]:
+    out = data
+    recent = _fit(data.get("recent") or [], _MODEL_RECENT_CHARS)
+    if recent is not None:
+        out = {**out, "recent": recent, "recent_partial": True}
+    queries = _fit(data.get("queries") or [], _MODEL_QUERIES_CHARS)
+    if queries is not None:
+        out = {**out, "queries": queries, "queries_partial": True}
+    return out
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)

@@ -411,7 +411,25 @@ def cluster_monitor_health() -> CallToolResult:
     database (masters / replicas, offline, unrecoverable, orphans), replication lag, recent cluster events
     (MV_EVENTS), license and version, with the problems listed worst first and a plain explanation each."""
     data = collect_health()
-    return tool_result(_health_summary(data), data)
+    return tool_result(_health_summary(data), _events_slice(data))
+
+
+# A busy day's 300 MV_EVENTS rows reached 36 K and the whole result 64 K, over the 50,000-character result limit. The
+# issues are counted from every event before this; the list keeps the newest that fit.
+_EVENTS_CHARS = 20_000
+
+
+def _events_slice(data: dict[str, Any]) -> dict[str, Any]:
+    events = data.get("events") or []
+    if len(json.dumps(events, default=str)) <= _EVENTS_CHARS:
+        return data
+    kept, size = [], 0
+    for e in events:
+        size += len(json.dumps(e, default=str)) + 2  # + ", " between items
+        if size > _EVENTS_CHARS:
+            break
+        kept.append(e)
+    return {**data, "events": kept, "events_total": len(events)}
 
 
 # ------------------------------------------------------------------ backups

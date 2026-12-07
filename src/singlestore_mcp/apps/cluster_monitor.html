@@ -1260,7 +1260,8 @@ function healthTab(d, names) {
         "LSN lag": r.lsn_lag, "Lag MB": r.volume_lag_mb, "Catch-up s": r.catchup_s })), { maxHeight: "220px" }), "replication", "SingleStore replication lag (Cluster Monitor, Health)") : null,
 
     h("div", { class: "cm-section" }, h("h2", {}, `Events (${evs.length})`),
-      h("span", { class: "s2-faint s2-small" }, "MV_EVENTS: the cluster keeps its last 1,028 events (a node restart drops that node's)"),
+      h("span", { class: "s2-faint s2-small" }, "MV_EVENTS: the cluster keeps its last 1,028 events (a node restart drops that node's)" +
+        (x.events_total > x.events.length ? ` · the newest ${x.events.length} of ${x.events_total} shown (the issues above count them all)` : "")),
       h("span", { class: "s2-spacer" }),
       seg("Events to show", [["problems", "Warnings and errors"], ["all", "All"]], state.healthEvents, (k) => { state.healthEvents = k; render(); })),
     evs.length ? S2.withTableActions(h("div", { class: "s2-table-wrap", style: { maxHeight: "360px" } }, h("table", { class: "s2-table cm-q cm-ev" },
