@@ -196,6 +196,28 @@
   .qh-usage-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .qh-usage-table tbody tr { cursor: pointer; }
   .qh-usage-table td.nm { font-family: var(--s2-mono); word-break: break-all; }
+  /* Compare two statements: pick column (as the Cluster Monitor's Queries tab), the tray and the comparison card. */
+  .qh-table th.pick, .qh-table td.pick { width: 22px; padding-right: 0; cursor: default; }
+  .qh-table td.pick input, .qh-table th.pick input { margin: 0; cursor: pointer; }
+  .qh-table td.pick input:disabled { cursor: not-allowed; }
+  .qh-table tr.picked td { background: var(--s2-info-bg); }
+  .qh-tray { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; padding: 6px 10px; font-size: var(--s2-fs-xs); }
+  .qh-tray .qh-shape-chip { font-family: var(--s2-mono); max-width: 420px; }
+  .qh-tray .qh-shape-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qh-pair { padding: 10px 12px; margin-bottom: 12px; border-color: var(--s2-info); }
+  .qh-pair h2 { font-size: var(--font-text-md-size, 14px); margin: 0; }
+  .qh-pair-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .qh-pair-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  @media (max-width: 900px) { .qh-pair-grid { grid-template-columns: minmax(0, 1fr); } }
+  .qh-pair-side h3 { font-size: var(--s2-fs-sm, 13px); margin: 8px 0 4px; font-weight: var(--font-weight-semibold, 600); }
+  .qh-pair .qh-sql { max-height: 320px; }
+  .qh-pair mark { color: inherit; border-radius: 2px; }
+  .qh-pair mark.del { background: var(--s2-err-bg, rgba(207, 34, 46, .18)); }
+  .qh-pair mark.ins { background: var(--s2-ok-bg, rgba(26, 127, 55, .18)); }
+  .qh-pair .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; font-size: var(--s2-fs-xs); }
+  .qh-pair .s2-input { width: auto; padding: 3px 7px; font-size: var(--s2-fs-xs); }
+  .qh-pair-stats { width: 100%; max-width: 760px; }
+  .qh-op.diff { outline: 2px solid var(--s2-info); outline-offset: 1px; }
 </style>
 </head>
 <body>
@@ -241,6 +263,8 @@ const state = {
     confirmRemove: null, openDetails: {}, pollTimer: null, pollErrors: 0, pollError: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false, viyaUser: "" },
     sasRuns: [],           // SAS runs being captured in the SQL Editor now (with their top statements so far)
     cmp: { before: "", after: "", data: null, loading: false, error: null } },  // "Compare two tests"
+  picks: [],             // up to two statements picked for "Compare 2": {id, ref, sql, database} (list and Saved)
+  pair: null,            // the comparison of two statements: {picks, loading, error, data, job, runs, timeout}
 };
 try { state.group = localStorage.getItem("qh-group") !== "0"; state.plansOn = localStorage.getItem("qh-plans") === "1"; } catch {}
 
@@ -542,8 +566,9 @@ function renderList() {
   const bar = (ms) => h("span", { class: `qh-bar ${ms >= 600000 ? "crit" : ms >= 60000 ? "warn" : ""}`, "aria-hidden": "true" },
     h("span", { style: { width: `${Math.max(3, (ms / max) * 100)}%` } }));
   const status = (ok, code) => ok ? h("span", { class: "s2-badge ok" }, "OK") : h("span", { class: "s2-badge err", title: code ?? "" }, "Failed");
-  const runRow = (e, child) => h("tr", { class: child ? "qh-child" : "", "aria-selected": String(state.selected === e.key), tabindex: "0",
+  const runRow = (e, child) => h("tr", { class: `${child ? "qh-child" : ""}${isPicked(`run:${e.key}`) ? " picked" : ""}`, "aria-selected": String(state.selected === e.key), tabindex: "0",
     onclick: () => choose(e.key), onkeydown: (ev) => { if (ev.key === "Enter") choose(e.key); } },
+    pickCell(`run:${e.key}`, { key: e.key, stmt: e.stmt }, e.sql, e.database),
     h("td", { title: e.kept ? KEPT_TITLE : `Started ${when(e.started)}` }, child ? h("span", { class: "qh-branch", "aria-hidden": "true" }, "↳") : h("span", { class: "qh-twisty" }), when(e.finished),
       e.kept ? h("span", { class: "s2-badge plain", style: { marginLeft: "4px" } }, "kept") : null),
     h("td", { class: "num qh-runs" }, child ? "" : "1"),
@@ -560,9 +585,10 @@ function renderList() {
     if (it.kind === "run") { body.append(runRow(it.e, false)); continue; }
     if (it.kind === "plan") {
       const p = it.p;
-      body.append(h("tr", { class: "qh-plan", "aria-selected": String(state.selected === p.key), tabindex: "0",
+      body.append(h("tr", { class: `qh-plan${isPicked(`plan:${p.stmt}`) ? " picked" : ""}`, "aria-selected": String(state.selected === p.key), tabindex: "0",
         title: "From the plan cache: totals since the plan was compiled (no individual runs, no user)",
         onclick: () => choose(p.key), onkeydown: (ev) => { if (ev.key === "Enter") choose(p.key); } },
+        pickCell(`plan:${p.stmt}`, { plan_key: p.plan_keys?.[0], stmt: p.stmt }, p.sql, p.database),
         h("td", { title: "Last executed" }, h("span", { class: "qh-twisty" }), when(p.last_executed)),
         h("td", { class: "num qh-runs", title: "Executions (all, any duration)" }, fmt.number(p.runs)),
         h("td", { class: "num" }, h("div", { class: "qh-dur" }, h("span", {}, secs(p.avg_ms), h("span", { class: "qh-sub" }, "average")), bar(p.avg_ms))),
@@ -585,9 +611,10 @@ function renderList() {
       renderList();
       choose(g.latest.key);
     };
-    body.append(h("tr", { class: "qh-group", "aria-expanded": String(open), "aria-selected": String(!open && g.runs.some((e) => e.key === state.selected)), tabindex: "0",
+    body.append(h("tr", { class: `qh-group${isPicked(`stmt:${g.stmt}`) ? " picked" : ""}`, "aria-expanded": String(open), "aria-selected": String(!open && g.runs.some((e) => e.key === state.selected)), tabindex: "0",
       title: `${g.count} runs of this statement: click to ${open ? "close" : "see the runs and the latest run's details"}`,
       onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+      pickCell(`stmt:${g.stmt}`, { key: g.latest.key, stmt: g.stmt }, g.latest.sql, g.latest.database),
       h("td", { title: "Last run" }, h("span", { class: "qh-twisty" }, open ? "▾" : "▸"), when(g.latest.finished)),
       h("td", { class: "num qh-runs", title: g.plan ? `${fmt.number(g.plan.runs)} executions in the plan cache (any duration)` : "Runs in the list" },
         fmt.number(g.count), g.plan ? h("span", { class: "qh-sub" }, `${fmt.number(g.plan.runs)} in cache`) : null),
@@ -615,7 +642,7 @@ function renderList() {
       question: "Which of these statements cost the most, what do they have in common, and what should I tune first?" })),
   h("div", { class: "s2-table-wrap qh-list" },
     h("table", { class: "s2-table qh-table" },
-      h("thead", {}, h("tr", {}, sortHead("finished", "Finished"), sortHead("runs", "Runs", true, "Runs in the list (grouped rows); plan cache rows: every execution"),
+      h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick two statements to compare them (Compare 2)" }, ""), sortHead("finished", "Finished"), sortHead("runs", "Runs", true, "Runs in the list (grouped rows); plan cache rows: every execution"),
         sortHead("ms", "Duration", true, "Single runs: duration; groups: average (p95, max); plan cache: average"), h("th", {}, "User"), h("th", {}, "Database"),
         h("th", {}, "Type"), h("th", { title: "Probable origin, guessed from the SQL" }, "Source"), sortHead("rows", "Rows", true), h("th", {}, "Status"), h("th", {}, "Query"))),
       body)),
@@ -976,7 +1003,8 @@ function opNode(n, scale, profiled) {
   if (n.table_type) facts.push(n.table_type);
   const weight = profiled ? (m.actual_total_time ?? 0) : Math.log10(1 + (num(n.est_rows) ?? num(n.est_table_rows) ?? 0));
   const detail = [...(n.condition ?? []), ...(n.groups ? [`group by ${n.groups.join(", ")}`] : []), ...(n.order ? [`order by ${n.order.join(", ")}`] : [])];
-  const box = h("div", { class: `qh-op ${level}`, title: n.query ? `Runs on the leaves: ${n.query}` : "" },
+  const box = h("div", { class: `qh-op ${level}${n.diff ? " diff" : ""}`,
+    title: [n.diff ? "Only in this plan (not in the other statement's)" : "", n.query ? `Runs on the leaves: ${n.query}` : ""].filter(Boolean).join(" · ") },
     h("span", { class: "ic", "aria-hidden": "true" }, opIcon(n.op)),
     h("span", { class: "nm" }, n.subselect ? `${n.op} (subquery)` : n.op),
     n.table ? h("span", { class: "tb" }, `${n.db ? `${n.db}.` : ""}${n.table}${n.alias && n.alias !== n.table ? ` ${n.alias}` : ""}`) : null,
@@ -1191,10 +1219,12 @@ function render() {
     h("div", { class: "qh-tabs", role: "tablist" },
       [["queries", "Queries"], ["usage", "Usage"], ["trends", "Trends"], ["advisor", "Advisor"], ["saved", `★ Saved${state.saved.size ? ` (${state.saved.size})` : ""}`]].map(([k, label]) => h("button", { role: "tab", "aria-selected": String(state.tab === k),
         onclick: () => setTab(k) }, label))),
-    state.tab === "saved" ? savedEl : state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
+    state.tab === "saved" ? [pairEl, savedEl] : state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
+      pairEl,
       filters(),
       h("div", { id: "qh-stats" }),
       h("div", { class: `qh-main${state.selected ? " with-detail" : ""}` }, listEl, state.selected ? detailEl : null)]);
+  if (state.tab === "queries" || state.tab === "saved") renderPair();
   if (state.tab === "advisor") renderAdvisor();
   else if (state.tab === "saved") renderSaved();
   else if (state.tab === "trends") renderTrends();
@@ -1715,13 +1745,14 @@ function savedItems() {
     const k = `item:${it.id}`;
     const open = s.openRows.has(k);
     const toggle = () => { open ? s.openRows.delete(k) : s.openRows.add(k); renderSaved(); };
-    body.append(h("tr", { class: open ? "open" : "", tabindex: "0", onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+    body.append(h("tr", { class: `${open ? "open" : ""}${isPicked(`saved:${it.id}`) ? " picked" : ""}`, tabindex: "0", onclick: toggle, onkeydown: (ev) => { if (ev.key === "Enter") toggle(); } },
+      pickCell(`saved:${it.id}`, { saved: it.id, stmt: it.stmt }, it.sql, it.database),
       h("td", {}, h("span", { class: "qh-star" }, "★"), localWhen(it.saved)),
       h("td", {}, it.source || "–"),
       h("td", { class: it.database ? "" : "null" }, it.database ?? "–"),
       h("td", { class: "sql", title: it.sql }, it.sql)));
     if (open) {
-      body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "4" },
+      body.append(h("tr", { class: "qh-row-detail" }, h("td", { colspan: "5" },
         h("pre", { class: "s2-pre qh-sql" }, maskSecrets(it.sql)),
         it.parameterized ? h("div", { class: "s2-small s2-faint" }, "From the plan cache: values are replaced (^ strings, @ numbers).") : null,
         it.stats ? h("div", { class: "s2-small s2-faint" }, [it.stats.runs != null ? `${fmt.number(it.stats.runs)} runs` : null, it.stats.avg_ms != null ? `avg ${secs(it.stats.avg_ms)}` : null,
@@ -1737,7 +1768,8 @@ function savedItems() {
     }
   }
   return h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
-    h("thead", {}, h("tr", {}, ["Saved", "From", "Database", "SQL"].map((c) => h("th", {}, c)))), body));
+    h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick two statements to compare them (Compare 2); one can be from the Queries list" }, ""),
+      ["Saved", "From", "Database", "SQL"].map((c) => h("th", {}, c)))), body));
 }
 
 function renderSaved() {
@@ -2345,6 +2377,256 @@ function renderCompare() {
   }
   fill(cmpEl, h("section", { class: "s2-card qh-cmp", "aria-label": "Before/after comparison" }, parts));
 }
+
+// ---------------------------------------------------------------- compare two statements (Queries list + Saved)
+// Tick up to two rows (runs, grouped statements, plan cache statements, saved statements); "Compare 2" shows their SQL
+// side by side with the differences marked, their measured figures from the stored history, both plans (EXPLAIN:
+// compiled, not run) with differing operators marked, and, after asking, runs both a few times.
+const pairEl = h("div");
+const isPicked = (id) => state.picks.some((p) => p.id === id);
+function pickCell(id, ref, sql, database) {
+  const on = isPicked(id);
+  const full = !on && state.picks.length >= 2;
+  return h("td", { class: "pick", onclick: (e) => e.stopPropagation() },
+    h("input", { type: "checkbox", checked: on, disabled: full, "aria-label": on ? "Picked for Compare 2" : "Pick for Compare 2",
+      title: full ? "Two statements are picked: untick one first" : `Pick for Compare 2 (two statements side by side): ${maskSecrets(String(sql ?? "")).slice(0, 120)}`,
+      onchange: (e) => togglePick(id, { ref, sql: String(sql ?? ""), database: database ?? null }, e.target.checked) }));
+}
+function togglePick(id, entry, on) {
+  state.picks = state.picks.filter((p) => p.id !== id);
+  if (on && state.picks.length < 2) state.picks.push({ id, ...entry });
+  renderPair();
+  if (state.tab === "saved") renderSaved(); else if (state.tab === "queries") renderList();
+}
+
+function pickTray() {
+  if (!state.picks.length) return null;
+  const two = state.picks.length === 2;
+  return h("div", { class: "s2-card qh-tray", role: "group", "aria-label": "Statements picked for comparison" },
+    h("strong", {}, "Compare"),
+    state.picks.map((p, i) => h("span", { class: "qh-shape-chip", title: maskSecrets(p.sql) },
+      h("span", {}, `${"AB"[i]}: ${maskSecrets(p.sql).slice(0, 70)}`),
+      h("button", { "aria-label": `Unpick ${"AB"[i]}`, onclick: () => togglePick(p.id, null, false) }, "✕"))),
+    h("button", { class: "s2-btn primary", disabled: !two, title: two ? "Show the two statements side by side" : "Tick one more statement (here or in ★ Saved)",
+      onclick: openPair }, "Compare 2"),
+    two ? null : h("span", { class: "s2-small s2-faint" }, "Tick one more row (here or in the ★ Saved tab)."),
+    h("button", { class: "s2-btn ghost", onclick: () => { state.picks = []; renderPair(); if (state.tab === "saved") renderSaved(); else renderList(); } }, "Clear"));
+}
+
+async function openPair() {
+  if (state.picks.length !== 2) return;
+  if (state.pair?.job?.state === "running") { S2.toast("Stop the running comparison first", "err"); return; }
+  const pair = { picks: [...state.picks], loading: true, error: null, data: null, job: null, runs: 3, timeout: 120 };
+  state.pair = pair;
+  renderPair();
+  try {
+    pair.data = await S2.callTool("query_history_compare_two", { a: pair.picks[0].ref, b: pair.picks[1].ref });
+  } catch (err) { pair.error = err; }
+  pair.loading = false;
+  if (state.pair === pair) renderPair();
+}
+
+// Token diff (words, strings, punctuation; whitespace kept as it is): the longest common subsequence, case-insensitive
+// outside strings. Long statements fall back to whole lines.
+const sqlTokens = (s) => s.match(/\s+|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`]|``)*`|[\w$]+|[\s\S]/g) ?? [];
+function lcsMarks(xs, ys, same) {
+  const n = xs.length, m = ys.length;
+  if (n * m > 6e6) return null;
+  const w = m + 1, dp = new Uint16Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * w + j] = same(xs[i], ys[j]) ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+  const ma = new Array(n).fill(true), mb = new Array(m).fill(true);
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (same(xs[i], ys[j])) { ma[i] = false; mb[j] = false; i++; j++; }
+    else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+    else j++;
+  }
+  return [ma, mb];
+}
+function sqlDiff(a, b) {
+  const norm = (t) => (/^['"`]/.test(t) ? t : t.toLowerCase());
+  const ta = sqlTokens(a), tb = sqlTokens(b);
+  const ia = ta.flatMap((t, k) => (/^\s+$/.test(t) ? [] : [k])), ib = tb.flatMap((t, k) => (/^\s+$/.test(t) ? [] : [k]));
+  const marks = lcsMarks(ia.map((k) => norm(ta[k])), ib.map((k) => norm(tb[k])), (x, y) => x === y);
+  if (marks) {
+    const out = (toks, idx, mk) => { const changed = new Set(idx.filter((_, k) => mk[k])); return toks.map((t, k) => [t, changed.has(k)]); };
+    return { a: out(ta, ia, marks[0]), b: out(tb, ib, marks[1]), changed: marks[0].filter(Boolean).length + marks[1].filter(Boolean).length, unit: "words" };
+  }
+  const la = a.split("\n"), lb = b.split("\n");
+  const lm = lcsMarks(la.map((x) => x.trim().toLowerCase()), lb.map((x) => x.trim().toLowerCase()), (x, y) => x === y);
+  if (!lm) return { a: [[a, false]], b: [[b, false]], changed: null, unit: "too long" };
+  const out = (lines, mk) => lines.map((x, k) => [x + (k < lines.length - 1 ? "\n" : ""), mk[k]]);
+  return { a: out(la, lm[0]), b: out(lb, lm[1]), changed: lm[0].filter(Boolean).length + lm[1].filter(Boolean).length, unit: "lines" };
+}
+const diffPre = (parts, cls) => h("pre", { class: "s2-pre qh-sql" }, parts.map(([t, on]) => (on ? h("mark", { class: cls }, t) : t)));
+
+const median = (xs) => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); const k = v.length >> 1; return v.length % 2 ? v[k] : (v[k - 1] + v[k]) / 2; };
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const pctOf = (a, b) => (a ? Math.round(((b - a) / a) * 1000) / 10 : null);
+function pairRunFigures(job) {
+  const q = job?.queries?.[0];
+  if (!q) return null;
+  const msA = q.old.filter((r) => r.ms != null).map((r) => r.ms), msB = q.new.filter((r) => r.ms != null).map((r) => r.ms);
+  const medA = median(msA), medB = median(msB), avgA = mean(msA), avgB = mean(msB);
+  return { q, msA, msB, medA, medB, avgA, avgB, medPct: medA != null && medB != null ? pctOf(medA, medB) : null, avgPct: avgA != null && avgB != null ? pctOf(avgA, avgB) : null };
+}
+
+async function startPairRun() {
+  const pair = state.pair;
+  try {
+    pair.job = await S2.callTool("query_history_compare_two_start", { a: pair.picks[0].ref, b: pair.picks[1].ref, runs: pair.runs, timeout_s: pair.timeout });
+  } catch (err) { S2.toast(String(err.message ?? err), "err"); return; }
+  renderPair();
+  pollPair(pair);
+}
+async function pollPair(pair) {
+  while (state.pair === pair && pair.job?.state === "running") {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (state.pair !== pair) return;
+    try { pair.job = await S2.callTool("query_history_compare_status", { job_id: pair.job.id }); }
+    catch (err) { pair.job = { ...pair.job, state: "error", error: String(err.message ?? err) }; }
+    renderPair();
+  }
+}
+
+function pairPrompt(d, pair) {
+  const side = (s, n) => `${n} (database ${s.database ?? "none"}, from ${s.label}):\n\`\`\`sql\n${maskSecrets(s.sql).slice(0, 6000)}\n\`\`\``;
+  const st = (s) => (s.stats ? `${s.stats.runs} stored runs, avg ${secs(s.stats.avg_ms)}, p95 ${secs(s.stats.p95_ms)}, max ${secs(s.stats.max_ms)}, ${s.stats.failed} failed` : "no stored runs");
+  const pd = d.plan_diff;
+  const plans = pd ? (pd.same ? "Both plans have the same operators." : `Operators only in A's plan: ${pd.only_a.join(", ") || "none"}. Only in B's: ${pd.only_b.join(", ") || "none"}.`)
+    : ["a", "b"].map((k) => (d[k].plan.error ? `${k.toUpperCase()}: no plan (${d[k].plan.error})` : null)).filter(Boolean).join(" ");
+  const f = pairRunFigures(pair.job);
+  const ran = f && (f.msA.length || f.msB.length) ? `\nRun both (${pair.job.runs}× each, alternating, wrapped in COUNT(*)): A median ${f.medA != null ? secs(f.medA) : "–"}, B median ${f.medB != null ? secs(f.medB) : "–"} (${cmpPct(f.medPct)}).` : "";
+  return `In SAS SpeedyStore Studio's Query History I'm comparing two SingleStore statements.\n\n${side(d.a, "A")}\n\n${side(d.b, "B")}\n\n` +
+    `Measured (Query History, stored runs): A: ${st(d.a)}. B: ${st(d.b)}.\nPlans (EXPLAIN): ${plans}${ran}\n\n` +
+    "What is the difference between them, which one should be faster and why, and what would you change?";
+}
+
+function pairCsv(d, f) {
+  const q = (v) => { const x = v == null ? "" : String(v); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const rows = pairStatRows(d).map((r) => [r.label, r.a, r.b, r.pct]);
+  if (f) rows.push(["Run both: median ms", f.medA, f.medB, f.medPct], ["Run both: avg ms", f.avgA, f.avgB, f.avgPct]);
+  rows.push(["Database", d.a.database, d.b.database, null], ["SQL", maskSecrets(d.a.sql), maskSecrets(d.b.sql), null]);
+  return "﻿" + ["metric,a,b,b_vs_a_pct", ...rows.map((r) => r.map(q).join(","))].join("\r\n") + "\r\n";
+}
+
+// The measured figures as rows: label, raw A / B (for CSV), shown A / B, change in % (coloured when lower is better).
+function pairStatRows(d) {
+  const a = d.a.stats ?? {}, b = d.b.stats ?? {}, pa = d.a.plan_cache ?? {}, pb = d.b.plan_cache ?? {}, ch = d.change ?? {};
+  const list = (x) => (x?.length ? x.join(", ") : null);
+  return [
+    { label: "Runs (stored history)", a: a.runs, b: b.runs, f: fmt.number, pct: ch.runs },
+    { label: "Average", a: a.avg_ms, b: b.avg_ms, f: secs, pct: ch.avg_ms, timing: true },
+    { label: "p95", a: a.p95_ms, b: b.p95_ms, f: secs, pct: ch.p95_ms, timing: true },
+    { label: "Max", a: a.max_ms, b: b.max_ms, f: secs, pct: ch.max_ms, timing: true },
+    { label: "Rows (all runs)", a: a.rows, b: b.rows, f: fmt.number, pct: ch.rows },
+    { label: "Failed", a: a.failed, b: b.failed, f: fmt.number, pct: null },
+    { label: "Database", a: list(a.databases) ?? d.a.database, b: list(b.databases) ?? d.b.database, f: String, pct: null },
+    { label: "Users", a: list(a.users), b: list(b.users), f: String, pct: null },
+    { label: "Last run", a: a.last, b: b.last, f: when, pct: null },
+    { label: "Plan cache executions", a: pa.runs, b: pb.runs, f: fmt.number, pct: null },
+    { label: "Plan cache average", a: pa.avg_ms, b: pb.avg_ms, f: secs, pct: ch.plan_avg_ms, timing: true },
+  ];
+}
+
+function pairCard() {
+  const pair = state.pair;
+  const d = pair.data;
+  const job = pair.job, running = job?.state === "running";
+  const f = pairRunFigures(job);
+  const head = h("div", { class: "qh-pair-head" }, h("h2", {}, "Compare two statements"), h("span", { class: "s2-spacer" }),
+    d ? S2.askClaudeButton({ title: "Ask Claude about the two statements (both SQL texts, the figures and the plan differences go to the chat)",
+      onclick: () => S2.sendPrompt(pairPrompt(d, pair)) }) : null,
+    d ? h("button", { class: "s2-btn", title: "The figures as CSV (A, B, change in %) with both SQL texts",
+      onclick: () => S2.download("compare-two-statements.csv", pairCsv(d, f), "text/csv") }, "Export CSV") : null,
+    h("button", { class: "s2-btn ghost", "aria-label": "Close the comparison", disabled: running, title: running ? "Stop the runs first" : "Close",
+      onclick: () => { state.pair = null; renderPair(); } }, "✕"));
+  if (pair.loading) return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head,
+    h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading both statements, their history and their plans…"));
+  if (!d) return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head, pair.error ? S2.errorBox(pair.error) : null);
+  const diff = sqlDiff(maskSecrets(d.a.sql), maskSecrets(d.b.sql));
+  const sideHead = (s, n) => h("h3", {}, `${n} · ${s.database ?? "no database"} · ${s.label}`,
+    s.origin ? h("span", { class: "s2-badge plain", style: { marginLeft: "6px" } }, s.origin) : null,
+    s.sql_cut ? h("span", { class: "s2-small s2-faint" }, " (cut: long statement)") : null);
+  const sqlBlock = h("section", { "aria-label": "SQL difference" },
+    h("div", { class: "s2-small s2-faint", style: { margin: "6px 0 0" } }, d.same_statement ? "Both are the same statement (only literal values differ, if anything). "
+      : "", diff.changed == null ? "Too long to mark the differences." : diff.changed === 0 ? "The SQL texts are the same (ignoring case and spacing)."
+      : `Marked: ${fmt.number(diff.changed)} ${diff.unit} that differ (red only in A, green only in B).`),
+    h("div", { class: "qh-pair-grid" },
+      h("div", { class: "qh-pair-side" }, sideHead(d.a, "A"), diffPre(diff.a, "del")),
+      h("div", { class: "qh-pair-side" }, sideHead(d.b, "B"), diffPre(diff.b, "ins"))));
+  const statRows = pairStatRows(d);
+  const shown = (r, v) => (v == null || v === "" ? "–" : r.f(v));
+  const stats = h("section", { "aria-label": "Measured figures" },
+    h("h3", { class: "qh-h3" }, "Measured (stored query history)"),
+    !d.a.stats && !d.b.stats ? h("div", { class: "s2-small s2-faint" }, "Neither statement has runs in the stored history (only runs the trace kept, ≥ its threshold, are stored).") : null,
+    h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Figures of A and B" },
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", { class: "num" }, "A"), h("th", { class: "num" }, "B"), h("th", { class: "num", title: "(B − A) / A. Timings in green: at least 5% faster; red: at least 5% slower" }, "B vs A"))),
+      h("tbody", {}, statRows.map((r) => h("tr", {}, h("td", {}, r.label), h("td", { class: "num" }, shown(r, r.a)), h("td", { class: "num" }, shown(r, r.b)),
+        h("td", { class: `num ${r.timing ? cmpCls(r.pct) : ""}` }, r.pct == null ? "" : cmpPct(r.pct))))))));
+  const pd = d.plan_diff;
+  const planSide = (s, n) => h("div", { class: "qh-pair-side" }, h("h3", {}, `Plan ${n}`),
+    s.plan.tree ? planTree(s.plan.tree) : h("div", { class: "s2-small s2-faint" }, s.plan.error ?? "No plan."));
+  const plans = h("section", { "aria-label": "Plans" },
+    h("h3", { class: "qh-h3" }, "Plans (EXPLAIN: compiled, not run)"),
+    pd ? h("div", { class: "s2-small", style: { marginBottom: "4px" } }, pd.same ? "Both plans have the same operators."
+      : [`Outlined: operators only in one plan. Only in A: ${pd.only_a.join(", ") || "none"}. `, `Only in B: ${pd.only_b.join(", ") || "none"}.`]) : null,
+    h("div", { class: "qh-pair-grid" }, planSide(d.a, "A"), planSide(d.b, "B")));
+  const why = [d.a.run_why_not ? `A: ${d.a.run_why_not}` : null, d.b.run_why_not ? `B: ${d.b.run_why_not}` : null].filter(Boolean).join(" ");
+  const runParts = [h("h3", { class: "qh-h3" }, "Run both"),
+    h("div", { class: "row" },
+      "Runs each", h("input", { class: "s2-input", type: "number", min: "1", max: "10", value: pair.runs, style: { width: "56px" }, "aria-label": "Runs each", disabled: running,
+        onchange: (e) => { pair.runs = Math.max(1, Math.min(10, Number(e.target.value) || 3)); renderPair(); } }),
+      "Timeout per run", h("input", { class: "s2-input", type: "number", min: "5", value: pair.timeout, style: { width: "64px" }, "aria-label": "Timeout per run in seconds", disabled: running,
+        onchange: (e) => { pair.timeout = Math.max(5, Number(e.target.value) || 120); } }), "s",
+      running ? h("button", { class: "s2-btn danger", disabled: job.cancelling, onclick: async () => {
+        if (!(await S2.confirmDanger({ title: "Stop the runs?", detail: "The running statement is cancelled (KILL QUERY); the runs done so far are kept.", confirmLabel: "Stop" }))) return;
+        try { pair.job = await S2.callTool("query_history_compare_cancel", { job_id: job.id }); } catch (err) { S2.toast(err.message, "err"); }
+        renderPair(); } }, job.cancelling ? "Stopping…" : "Stop")
+        : h("button", { class: "s2-btn primary", disabled: Boolean(why), title: why || "Runs A and B alternately on the cluster (read-only)", onclick: async () => {
+          const ok = await S2.confirmDanger({ title: `Run A and B ${pair.runs}× each?`,
+            detail: `${2 * pair.runs} runs on the cluster, alternating A and B, each wrapped in SELECT COUNT(*) FROM (…) so no rows are sent; a run over ${pair.timeout} s is cancelled. They're read-only but do real work.`,
+            sql: `-- A (${d.a.database ?? "no database"})\n${maskSecrets(d.a.sql)}\n\n-- B (${d.b.database ?? "no database"})\n${maskSecrets(d.b.sql)}`, confirmLabel: "Run both" });
+          if (ok) startPairRun();
+        } }, `Run both (${2 * pair.runs} runs)`),
+      why ? h("span", { class: "s2-small s2-muted" }, why) : null)];
+  if (job) {
+    const q = f?.q;
+    const n = Math.max(q?.old.length ?? 0, q?.new.length ?? 0);
+    const cell = (r) => h("td", { class: "num", title: r?.error ?? (r?.wall_ms != null ? `wall ${r.wall_ms} ms` : "") }, r == null ? "" : r.ms != null ? secs(r.ms) : h("span", { class: "s2-badge err" }, r.timeout ? "timeout" : "error"));
+    runParts.push(
+      h("div", { class: "row" }, running ? [h("span", { class: "s2-spinner" }), ` Running ${job.done_runs} of ${job.total_runs}${q?.current ? ` (${q.current.replace("old", "A").replace("new", "B")})` : ""} · ${fmt.duration(job.elapsed_s)}`]
+        : `${job.state === "done" ? "Finished" : job.state === "cancelled" ? "Stopped" : "Failed"}: ${job.done_runs} of ${job.total_runs} runs in ${fmt.duration(job.elapsed_s ?? 0)}`),
+      running ? h("div", { class: "qh-prog" }, h("span", { style: { width: `${job.total_runs ? Math.round((job.done_runs / job.total_runs) * 100) : 0}%` } })) : null,
+      job.error ? S2.errorBox(job.error) : null,
+      q?.errors?.length ? h("div", { class: "s2-error" }, q.errors.map((e) => e.replace(/^old:/, "A:").replace(/^new:/, "B:")).join(" · ")) : null,
+      n ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Run times of A and B" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Run"), h("th", { class: "num" }, "A"), h("th", { class: "num" }, "B"), h("th", { class: "num" }, "B vs A"))),
+        h("tbody", {},
+          Array.from({ length: n }, (_, i) => h("tr", {}, h("td", {}, `#${i + 1}`), cell(q.old[i]), cell(q.new[i]),
+            h("td", { class: "num" }, q.old[i]?.ms != null && q.new[i]?.ms != null ? cmpPct(pctOf(q.old[i].ms, q.new[i].ms)) : ""))),
+          h("tr", {}, h("td", {}, h("strong", {}, "Median")), h("td", { class: "num" }, f.medA != null ? secs(f.medA) : "–"), h("td", { class: "num" }, f.medB != null ? secs(f.medB) : "–"),
+            h("td", { class: `num ${cmpCls(f.medPct)}` }, cmpPct(f.medPct))),
+          h("tr", {}, h("td", {}, "Average"), h("td", { class: "num" }, f.avgA != null ? secs(f.avgA) : "–"), h("td", { class: "num" }, f.avgB != null ? secs(f.avgB) : "–"),
+            h("td", { class: `num ${cmpCls(f.avgPct)}` }, cmpPct(f.avgPct)))))) : null,
+      q && q.rows_match != null ? h("div", { class: "s2-small" }, q.rows_match ? `Same row count: ${fmt.number(q.old_rows)}.`
+        : h("span", { class: "qh-worse" }, `Different row counts: A ${q.old_rows}, B ${q.new_rows}.`)) : null);
+  }
+  runParts.push(h("div", { class: "s2-small s2-faint" }, "Times are server time (wall time minus one network round trip). Only plain reads (SELECT / WITH) are run; plan cache text with placeholders and SAS EP calls aren't."));
+  return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head,
+    pair.error ? S2.errorBox(pair.error) : null, sqlBlock, stats, plans, h("section", { "aria-label": "Run both" }, runParts));
+}
+
+function renderPair() {
+  if (state.tab !== "queries" && state.tab !== "saved") return;
+  fill(pairEl, pickTray(), state.pair ? pairCard() : null);
+}
+// Re-renders while polling: hold them while a button is pressed, or the click is lost.
+renderPair = S2.holdWhilePressed(renderPair);
 
 function reportContext() {
   const rows = filtered().slice(0, 8);

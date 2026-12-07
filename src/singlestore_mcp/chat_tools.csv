@@ -117,6 +117,8 @@ query_history_compare_cancel,do,,stops a run the user started (the rows read so 
 query_history_compare_candidates,read,,reads only
 query_history_compare_start,confirm,,"runs statements against two tables on the cluster, several times"
 query_history_compare_status,read,,reads only
+query_history_compare_two,read,,reads only (EXPLAIN compiles the two statements; nothing runs)
+query_history_compare_two_start,confirm,,"runs two statements on the cluster, several times"
 query_history_data,read,,reads only
 query_history_event,read,,reads only
 query_history_plan_tuning,read,,reads only

@@ -103,6 +103,8 @@ def _calls() -> dict[str, tuple[Any, tuple[str, ...], str]]:
         "usage": (hs.usage, ("since", "limit"), "runs"),
         "origin_runs": (hs.origin_runs, ("origin_label", "since"), "runs"),
         "count_runs": (hs.count_runs, ("stmts",), "runs"),
+        "stmt_stats": (hs.stmt_stats, ("stmts",), "runs"),
+        "stmt_plans": (hs.stmt_plans, ("stmts",), "plans"),
         "stored_plans": (hs.stored_plans, ("since", "limit"), "plans"),
         "stored_plan": (hs.stored_plan, ("plan_key",), "plans"),
         "plan_executions": (hs.plan_executions, ("since",), "plans"),
@@ -112,7 +114,7 @@ def _calls() -> dict[str, tuple[Any, tuple[str, ...], str]]:
     }
 
 
-_EMPTY = {"stored_plans": [], "stored_plan": None, "plan_executions": []}
+_EMPTY = {"stored_plans": [], "stored_plan": None, "plan_executions": [], "stmt_plans": {}}
 
 
 def answer(fn: str, args: dict[str, Any], claims: dict[str, Any], s2_user: str | None) -> Any:

@@ -261,22 +261,27 @@ def _rtt(conn: Any) -> float:
 def _run_job(job: dict[str, Any]) -> None:
     jid = job["id"]
     conns: dict[str | None, tuple[Any, int, float]] = {}
+
+    def conn_for(dbname: str | None) -> tuple[Any, int, float]:
+        if dbname not in conns:
+            conn = _connect(dbname)
+            cur = conn.cursor()
+            cur.execute("SELECT CONNECTION_ID()")
+            conn_id = int(_first(cur))
+            cur.close()
+            conns[dbname] = (conn, conn_id, _rtt(conn))
+        return conns[dbname]
+
     try:
         for q in job["queries"]:
             if job["cancel"]:
                 break
             q["status"] = "running"
-            dbname = q["database"]
-            if dbname not in conns:
-                conn = _connect(dbname)
-                cur = conn.cursor()
-                cur.execute("SELECT CONNECTION_ID()")
-                conn_id = int(_first(cur))
-                cur.close()
-                conns[dbname] = (conn, conn_id, _rtt(conn))
-            conn, conn_id, rtt = conns[dbname]
-            job["conn_id"] = conn_id
-            q["rtt_ms"] = round(rtt * 1000)
+            # Both sides run in the query's database, unless the new side names its own (two statements compared).
+            dbs = {"old": q["database"], "new": q.get("new_database", q["database"])}
+            for dbname in set(dbs.values()):
+                conn_for(dbname)
+            q["rtt_ms"] = round(conn_for(dbs["old"])[2] * 1000)
             old_sql, new_sql = wrap(q["sql"], jid), wrap(q["new_sql"], jid)
             for i in range(job["runs"]):
                 # Alternate the order each round so caching / warm-up favours neither table.
@@ -285,6 +290,8 @@ def _run_job(job: dict[str, Any]) -> None:
                     if job["cancel"]:
                         break
                     q["current"] = f"{side} run {i + 1}"
+                    conn, conn_id, rtt = conn_for(dbs[side])
+                    job["conn_id"] = conn_id
                     r = _timed(conn, sql, job["timeout_s"], jid, conn_id, rtt)
                     q[side].append(r)
                     job["done_runs"] += 1
@@ -350,15 +357,34 @@ def start(table: str, new_table: str, shapes: list[str], runs: int = 3, timeout_
     for q in picked:
         if not read_only(q["sql"]) or not read_only(q["new_sql"]):
             raise ValueError("Only SELECT / WITH queries can be compared.")
+    return _launch(f"{dbname}.{name}", f"{dbname}.{new_name}", [
+        {"shape": q["shape"], "sql": q["sql"], "new_sql": q["new_sql"], "database": q["database"]} for q in picked],
+        runs, timeout_s)
+
+
+def start_pair(a_sql: str, a_db: str | None, b_sql: str, b_db: str | None, runs: int = 3,
+               timeout_s: float = 120) -> dict[str, Any]:
+    """Run two statements (A = "old", B = "new" in the job) alternately ``runs`` times each, wrapped in COUNT(*)
+    like a table comparison. Both must be plain reads (SELECT / WITH). Poll ``status``."""
+    for label, sql in (("A", a_sql), ("B", b_sql)):
+        if not read_only(sql):
+            raise ValueError(f"Statement {label} isn't a plain read (SELECT / WITH), so it isn't run.")
+    with _lock:
+        if any(j["state"] == "running" for j in _jobs.values()):
+            raise ValueError("A comparison is already running; wait for it or stop it.")
+    return _launch("A", "B", [{"shape": "pair", "sql": a_sql.rstrip().rstrip(";"), "new_sql": b_sql.rstrip().rstrip(";"),
+                               "database": a_db or None, "new_database": b_db or None}], runs, timeout_s)
+
+
+def _launch(table: str, new_table: str, queries: list[dict[str, Any]], runs: int, timeout_s: float) -> dict[str, Any]:
     runs = max(1, min(10, int(runs)))
     timeout_s = max(5.0, min(1800.0, float(timeout_s)))
     jid = uuid.uuid4().hex[:10]
     job = {
-        "id": jid, "state": "running", "table": f"{dbname}.{name}", "new_table": f"{dbname}.{new_name}",
+        "id": jid, "state": "running", "table": table, "new_table": new_table,
         "runs": runs, "timeout_s": timeout_s, "started": time.time(), "finished": None, "cancel": False, "error": None,
-        "total_runs": 2 * runs * len(picked), "done_runs": 0,
-        "queries": [{"shape": q["shape"], "sql": q["sql"], "new_sql": q["new_sql"], "database": q["database"],
-                     "status": "pending", "old": [], "new": [], "errors": [], "current": None} for q in picked],
+        "total_runs": 2 * runs * len(queries), "done_runs": 0,
+        "queries": [{**q, "status": "pending", "old": [], "new": [], "errors": [], "current": None} for q in queries],
     }
     with _lock:
         _jobs[jid] = job

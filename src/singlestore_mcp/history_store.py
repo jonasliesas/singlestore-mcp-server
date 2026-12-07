@@ -1090,6 +1090,64 @@ def count_runs(stmts: list[str], user: str | None = None) -> int:
     return int(row["n"] or 0)
 
 
+def stmt_stats(stmts: list[str], user: str | None = None) -> dict[str, dict[str, Any]]:
+    """Measured figures of the stored runs per statement key: runs, avg / p95 / max ms, rows, failed, databases,
+    users, first and last run. Statements without stored runs are left out. ``user``: only that user's runs."""
+    stmts = [str(s) for s in stmts if s][:10]
+    if not stmts:
+        return {}
+    r = _remote("stmt_stats", stmts=stmts)
+    if r is not LOCAL:
+        return r
+    who, who_params = _by_user(user)
+    conn = connect()
+    try:
+        rows = conn.execute(f"SELECT stmt, finished, ms, user, database, ok, rows FROM runs WHERE source = ?"
+                            f" AND stmt IN ({', '.join('?' * len(stmts))}){who}",
+                            (source_id(), *stmts, *who_params)).fetchall()
+    finally:
+        conn.close()
+    per: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        per.setdefault(row["stmt"], []).append(row)
+    out = {}
+    for stmt, rs in per.items():
+        ms = [int(x["ms"] or 0) for x in rs]
+        out[stmt] = {"runs": len(rs), "avg_ms": round(sum(ms) / len(ms), 1), "p95_ms": _p95(ms), "max_ms": max(ms),
+                     "rows": sum(int(x["rows"] or 0) for x in rs), "failed": sum(1 for x in rs if not x["ok"]),
+                     "databases": sorted({x["database"] for x in rs if x["database"]}),
+                     "users": sorted({x["user"] for x in rs if x["user"]}),
+                     "first": min(x["finished"] for x in rs), "last": max(x["finished"] for x in rs)}
+    return out
+
+
+def stmt_plans(stmts: list[str]) -> dict[str, dict[str, Any]]:
+    """Plan cache totals per statement key from the stored plans (all aggregators, also evicted plans): runs,
+    avg ms, rows, failed, last executed."""
+    stmts = [str(s) for s in stmts if s][:10]
+    if not stmts:
+        return {}
+    r = _remote("stmt_plans", stmts=stmts)
+    if r is not LOCAL:
+        return r
+    conn = connect()
+    try:
+        rows = conn.execute(f"SELECT stmt, runs, failed, rows, exec_ms, last_executed FROM plans WHERE source = ?"
+                            f" AND stmt IN ({', '.join('?' * len(stmts))})", (source_id(), *stmts)).fetchall()
+    finally:
+        conn.close()
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        g = out.setdefault(row["stmt"], {"runs": 0, "failed": 0, "rows": 0, "exec_ms": 0.0, "last_executed": None, "plans": 0})
+        g["plans"] += 1
+        for k in ("runs", "failed", "rows", "exec_ms"):
+            g[k] += row[k] or 0
+        g["last_executed"] = max(filter(None, [g["last_executed"], row["last_executed"]]), default=None)
+    for g in out.values():
+        g["avg_ms"] = round(g["exec_ms"] / g["runs"], 1) if g["runs"] else None
+    return out
+
+
 def prune(runs_days: int, plans_days: int, samples_days: int, now: float | None = None) -> dict[str, int]:
     """Drop stored runs, plans and plan counter samples older than their retention (the collector, hourly; the
     desktop keeps everything). Times in the store are cluster times; a few minutes of clock offset don't matter here."""

@@ -33,7 +33,67 @@ def history_data(min_ms: int = 1000, hours: float | None = None, limit: int = 50
                   "same_everywhere": True},
         "plan_stats": {}, "plans": [], "plancache_error": None, "cache_age_s": {"plans": 0, "trace": 0},
         "saved": saved_sql.keys(),
+        **({"events": [*_events_one(sql), *_compare_events()]} if os.environ.get("OFFLINE_COMPARE") else {}),
     }
+
+
+def _events_one(sql: str) -> list[dict[str, Any]]:
+    from singlestore_mcp import history_store
+
+    return [{"key": "1:1:1", "node_id": 1, "finished": NOW, "started": NOW, "ms": 2500, "user": "sas", "database": "SASDP",
+             "category": "DML", "ok": True, "rows": 1, "error_code": None, "plan_id": None, "pool": "default_pool",
+             "sql": sql, "sql_truncated": False, "shape": history_store.shape_of(sql), "origin": None, "own": False,
+             "stmt": history_store.statement_key(sql, "SASDP"), "tables": ["SASDP.customers"]}]
+
+
+# OFFLINE_COMPARE=1: two more runs of another statement (a group, for Compare 2), their full SQL by event key, a fake
+# EXPLAIN JSON, and stored runs of both statements in the local history (the figures of the comparison).
+COMPARE_SQL = {"1:1:1": "SELECT name FROM customers WHERE id = 42",
+               "1:1:2": "SELECT name, city FROM customers WHERE id = 7 ORDER BY name",
+               "1:1:3": "SELECT name, city FROM customers WHERE id = 8 ORDER BY name"}
+
+
+def _compare_events() -> list[dict[str, Any]]:
+    from singlestore_mcp import history_store
+
+    out = []
+    for key, ms in (("1:1:2", 1200), ("1:1:3", 1300)):
+        sql = COMPARE_SQL[key]
+        out.append({"key": key, "node_id": 1, "finished": NOW, "started": NOW, "ms": ms, "user": "etl", "database": "SASDP",
+                    "category": "DML", "ok": True, "rows": 3, "error_code": None, "plan_id": None, "pool": "default_pool",
+                    "sql": sql, "sql_truncated": False, "shape": history_store.shape_of(sql), "origin": None, "own": False,
+                    "stmt": history_store.statement_key(sql, "SASDP"), "tables": ["SASDP.customers"]})
+    return out
+
+
+def _offline_compare() -> None:
+    from singlestore_mcp import history_store
+    from singlestore_mcp.apps import query_history
+
+    def event(key: str) -> dict[str, Any]:
+        if key not in COMPARE_SQL:
+            raise LookupError("offline: no such run")
+        return {"key": key, "node_id": 1, "finished": NOW, "query_text": COMPARE_SQL[key], "context_database": "SASDP",
+                "duration_ms": 1000, "user_name": "sas", "success": True}
+
+    def explain(statement: str, database: str | None) -> dict[str, Any]:
+        mid = {"op": "Sort", "order": ["name"]} if "ORDER BY" in statement else {"op": "Project"}
+        ops = [{"op": "Gather", "est_rows": "10", "inputs": [{**mid, "inputs": [
+            {"op": "ColumnStoreFilter", "inputs": [{"op": "ColumnStoreScan", "table": "customers", "db": "SASDP", "est_table_rows": "1000"}]}]}]}]
+        return {"kind": "explain", "operators": ops, "missing_histograms": [], "warnings": [], "total_ms": None, "raw": "{}"}
+
+    query_history._event = event
+    query_history._explain_json = explain
+    history_store.source_id = lambda: "offline:3306"
+    history_store.safe_sync = lambda **k: {}
+    conn = history_store.connect()
+    for key, ms in (("1:1:1", 2500), ("1:1:2", 1200), ("1:1:3", 1300)):
+        sql = COMPARE_SQL[key]
+        conn.execute("INSERT OR REPLACE INTO runs (source, event_key, finished, ms, user, database, ok, rows, shape, sample, stmt)"
+                     " VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)", ("offline:3306", key, NOW, ms, "sas", "SASDP",
+                                                                 history_store.shape_of(sql), sql, history_store.statement_key(sql, "SASDP")))
+    conn.commit()
+    conn.close()
 
 
 def monitor_data(include_internal: bool = False) -> dict[str, Any]:
@@ -185,6 +245,8 @@ def _offline_security() -> None:
 def main() -> None:
     if os.environ.get("OFFLINE_SECURITY"):
         _offline_security()
+    if os.environ.get("OFFLINE_COMPARE"):
+        _offline_compare()
     from singlestore_mcp import saved_sql, server_impl, trace_guard
     from singlestore_mcp.apps import cluster_monitor, query_history
     from singlestore_mcp.apps.browser_view import BrowserView
