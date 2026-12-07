@@ -88,6 +88,19 @@
   @media (max-width: 1000px) { .cm-overview { grid-template-columns: minmax(0, 1fr); } }
   .cm-q-wrap.recent { max-height: 420px; }
   .cm-q tr.finished td { color: var(--s2-text-3); }
+  /* Running queries: pick (checkbox) column, copy per row, SQL clamped to a few lines when a row is open. */
+  .cm-q th.pick, .cm-q td.pick { width: 22px; padding-right: 0; cursor: default; }
+  .cm-q td.pick input, .cm-q th.pick input { margin: 0; cursor: pointer; }
+  .cm-q tr.picked td { background: var(--s2-info-bg); }
+  .cm-q td.cp { width: 28px; padding: 2px 4px; }
+  .cm-copy { border: 0; background: none; cursor: pointer; color: var(--s2-text-3); padding: 1px 5px; border-radius: 4px; font-size: 12px; white-space: nowrap; }
+  .cm-copy:hover { background: var(--s2-bg-3); color: var(--s2-text); }
+  .cm-copy.done { color: var(--s2-ok); }
+  .cm-q tr.open td.sql .cm-sqltext { display: -webkit-box; -webkit-line-clamp: 6; line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+  .cm-q tr.open.full td.sql .cm-sqltext { display: block; -webkit-line-clamp: unset; line-clamp: none; }
+  .cm-more { border: 0; background: none; padding: 0; margin-top: 2px; color: var(--s2-info); cursor: pointer; font-size: 11px; font-family: var(--s2-font); }
+  .cm-q-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
+  .cm-kill-res { margin-left: 6px; }
   .cm-q td.ago, .cm-q td.ms { white-space: nowrap; }
   /* Disk / Bottomless / IO tabs */
   .cm-stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--s2-bg-3); margin-top: 8px; gap: 1px; }
@@ -148,6 +161,11 @@ const state = {
   history: [],          // [{t, cpu: {nodeId: pct}}] from the server
   chart: { group: "all", hidden: new Set(), hoverT: null },
   open: new Set(),      // expanded query keys
+  // Running queries: "Expand all" opens every row (``closed`` then holds the ones closed by hand), ``full`` the rows
+  // whose SQL shows in full ("Show more"), ``sel`` the picked rows (qkey -> the statement picked, so a reused id or a
+  // connection that moved on to another statement drops out), ``killed`` the latest kill results (qkey -> result).
+  expandAll: false, closed: new Set(), full: new Set(),
+  sel: new Map(), killed: new Map(), killing: false, copied: null,
   // Data of the Disk / Bottomless / IO tabs (their own tools, only called while the tab is open).
   extra: { disk: { data: null, error: null, loading: false, at: 0 }, bottomless: { data: null, error: null, loading: false, at: 0 },
     io: { data: null, error: null, loading: false, at: 0 }, health: { data: null, error: null, loading: false, at: 0 },
@@ -446,13 +464,23 @@ function queriesTable(qs, names, done = []) {
     return h("div", { class: "s2-empty" }, "No queries running right now",
       h("div", { class: "s2-small s2-faint" }, `${state.data.idle_connections} idle connection${state.data.idle_connections === 1 ? "" : "s"}`));
   }
-  const cols = ["Node", "Conn", "User", "Database", "Time", "State", "Query"];
+  const cols = ["", "Node", "Conn", "User", "Database", "Time", "State", "Query", ""];
   const body = h("tbody");
   for (const q of [...qs, ...done]) {
-    const k = q.finished_s != null ? `done:${fkey(q)}` : qkey(q);
-    const open = state.open.has(k);
+    const k = rowKey(q);
+    const open = isOpen(k);
+    const full = state.full.has(k);
+    const picked = q.finished_s == null && state.sel.has(qkey(q));
     const timeClass = q.seconds >= 600 ? "verylong" : q.seconds >= 60 ? "long" : "";
-    body.append(h("tr", { class: `${open ? "open" : ""}${q.finished_s != null ? " finished" : ""}`, onclick: () => { open ? state.open.delete(k) : state.open.add(k); render(); } },
+    const kr = state.killed.get(qkey(q))?.sql === q.sql ? state.killed.get(qkey(q)) : null;  // this statement's kill result
+    const long = sqlIsLong(q.sql);
+    body.append(h("tr", { class: `${open ? "open" : ""}${full ? " full" : ""}${picked ? " picked" : ""}${q.finished_s != null ? " finished" : ""}`,
+      "data-key": qkey(q), onclick: () => { toggleOpen(k); render(); } },
+      h("td", { class: "pick", onclick: (e) => e.stopPropagation() },
+        canKill(q) ? h("input", { type: "checkbox", checked: picked, "aria-label": `Select connection ${q.id} on ${names[q.node_id] ?? q.node}`,
+          onchange: (e) => { e.target.checked ? state.sel.set(qkey(q), q.sql) : state.sel.delete(qkey(q)); render(); } })
+          : h("input", { type: "checkbox", disabled: true, "aria-label": "Can't be killed here",
+            title: q.finished_s != null ? "Finished" : q.own ? "The Studio's own statement" : q.user === "distributed" ? "Internal leaf work: kill the user's query on its aggregator" : "No statement" })),
       h("td", { title: q.node }, names[q.node_id] ?? q.node),
       h("td", { class: "num" }, q.id),
       h("td", {}, q.user),
@@ -460,8 +488,14 @@ function queriesTable(qs, names, done = []) {
       h("td", { class: `num ${timeClass}`, title: q.finished_s != null ? "Last seen running at this time: it ran at least this long" : "" },
         q.finished_s != null ? `≥ ${fmt.duration(q.seconds)}` : fmt.duration(q.seconds)),
       h("td", { title: q.finished_s != null ? "No longer in the process list: it finished (or was killed) since the last refresh" : "" },
-        q.finished_s != null ? `finished ${q.finished_s ? `${q.finished_s}s ago` : "now"}` : (q.state || q.command)),
-      h("td", { class: "sql", title: open ? "" : (q.sql ?? "") }, star(q.stmt), q.sql ?? `(${q.command})`)));
+        q.finished_s != null ? `finished ${q.finished_s ? `${q.finished_s}s ago` : "now"}` : (q.state || q.command),
+        kr ? killBadge(kr) : null),
+      h("td", { class: "sql", title: open ? "" : (q.sql ?? "") }, star(q.stmt), h("span", { class: "cm-sqltext" }, q.sql ?? `(${q.command})`),
+        open && long ? h("div", {}, h("button", { class: "cm-more", onclick: (e) => { e.stopPropagation(); full ? state.full.delete(k) : state.full.add(k); render(); } },
+          full ? "Show less" : "Show more")) : null),
+      h("td", { class: "cp", onclick: (e) => e.stopPropagation() },
+        q.sql ? h("button", { class: `cm-copy${state.copied === k ? " done" : ""}`, title: "Copy the full SQL", "aria-label": `Copy SQL of connection ${q.id}`,
+          onclick: () => copyRow(k, q.sql) }, state.copied === k ? "✓ Copied" : "⧉") : null)));
     if (open) {
       body.append(h("tr", { class: "cm-q-detail" }, h("td", { colspan: String(cols.length) },
         h("div", { class: "row" },
@@ -476,8 +510,112 @@ function queriesTable(qs, names, done = []) {
           S2.askClaudeButton({ title: "Ask Claude about this query", onclick: (e) => { e.stopPropagation(); askAbout(q); } })) : null)));
     }
   }
+  const pickable = qs.filter(canKill);
+  const nPicked = pickable.filter((q) => state.sel.has(qkey(q))).length;
+  const all = h("input", { type: "checkbox", checked: pickable.length > 0 && nPicked === pickable.length, disabled: !pickable.length,
+    "aria-label": "Select all running queries shown", title: "Select all running queries shown (not the Studio's own)",
+    onchange: (e) => { for (const q of pickable) e.target.checked ? state.sel.set(qkey(q), q.sql) : state.sel.delete(qkey(q)); render(); } });
+  all.indeterminate = nPicked > 0 && nPicked < pickable.length;
   return h("div", { class: "s2-table-wrap cm-q-wrap", style: { maxHeight: "380px" } },
-    h("table", { class: "s2-table cm-q" }, h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c === "Conn" || c === "Time" ? "num" : "" }, c)))), body));
+    h("table", { class: "s2-table cm-q" }, h("thead", {}, h("tr", {},
+      cols.map((c, i) => (i === 0 ? h("th", { class: "pick" }, all) : h("th", { class: c === "Conn" || c === "Time" ? "num" : i === cols.length - 1 ? "cp" : "" }, c))))), body));
+}
+
+// ---- Running queries: open / collapse, copy, select and kill
+const rowKey = (q) => (q.finished_s != null ? `done:${fkey(q)}` : qkey(q));
+const isOpen = (k) => (state.expandAll ? !state.closed.has(k) : state.open.has(k));
+function toggleOpen(k) {
+  if (state.expandAll) { state.closed.has(k) ? state.closed.delete(k) : state.closed.add(k); }
+  else { state.open.has(k) ? state.open.delete(k) : state.open.add(k); }
+  if (!isOpen(k)) state.full.delete(k);
+}
+function setAllOpen(on) {
+  state.expandAll = on;
+  state.closed.clear();
+  state.full.clear();
+  for (const k of [...state.open]) if (!k.startsWith("recent:")) state.open.delete(k);
+  render();
+}
+// More than the six lines an open row shows (or one very long line).
+const sqlIsLong = (sql) => Boolean(sql) && (sql.split("\n").length > 6 || sql.length > 500);
+// Killable here: running, a statement, not the Studio's own, not a leaf's internal part of a user query.
+const canKill = (q) => q.finished_s == null && !q.own && q.user !== "distributed" && Boolean(q.sql);
+
+let copiedTimer = null;
+async function copyRow(k, sql) {
+  await S2.copy(sql, "SQL copied");
+  state.copied = k;
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { state.copied = null; render(); }, 1500);
+  render();
+}
+
+function pickedQueries(d) {
+  return d.queries.filter((q) => canKill(q) && state.sel.has(qkey(q)));
+}
+function copySelected(d, names) {
+  const qs = pickedQueries(d);
+  if (!qs.length) return;
+  S2.copy(qs.map((q) => `-- ${names[q.node_id] ?? q.node} · conn ${q.id} · ${q.user}${q.database ? ` · ${q.database}` : ""}\n${q.sql.trim().replace(/;\s*$/, "")};`).join("\n\n"),
+    `${qs.length} statement${qs.length === 1 ? "" : "s"} copied`);
+}
+
+const KILL_LABEL = { killed: ["ok", "killed"], finished: ["plain", "already finished"], changed: ["warn", "not killed: another statement"],
+  refused: ["warn", "not killed"], error: ["err", "kill failed"] };
+function killBadge(r) {
+  const [cls, label] = KILL_LABEL[r.status] ?? ["err", r.status];
+  return h("span", { class: `s2-badge ${cls} cm-kill-res`, title: r.message ?? "" }, label);
+}
+
+async function killSelected(d, names) {
+  const qs = pickedQueries(d);
+  if (!qs.length || state.killing) return;
+  const shown = qs.slice(0, 15);
+  const one = (q) => `${names[q.node_id] ?? q.node} · conn ${q.id} · ${q.user} · ${q.sql.replace(/\s+/g, " ").trim().slice(0, 90)}${q.sql.length > 90 ? "…" : ""}`;
+  const ok = await S2.confirmDanger({
+    title: `Kill ${qs.length} quer${qs.length === 1 ? "y" : "ies"}?`,
+    detail: h("div", {}, h("div", {}, "These statements stop with an error to their clients; open transactions roll back:"),
+      h("ul", { class: "s2-mono s2-small", style: { margin: "6px 0 0", paddingLeft: "18px" } },
+        shown.map((q) => h("li", {}, one(q))), qs.length > shown.length ? h("li", {}, `… and ${qs.length - shown.length} more`) : null)),
+    sql: qs.map((q) => `KILL QUERY ${q.id} ${q.node_id};`).join("\n"),
+    note: "Each connection is checked first: a query is only killed if that connection still runs the same statement (a reused connection id is left alone).",
+    confirmLabel: `Kill ${qs.length}`,
+  });
+  if (!ok) return;
+  state.killing = true;
+  render();
+  try {
+    const r = await S2.callTool("cluster_monitor_kill", { queries: qs.map((q) => ({ node_id: q.node_id, id: q.id, sql: q.sql })) });
+    const at = Date.now();
+    for (const x of r.results ?? []) {
+      const k = `${x.node_id}:${x.id}`;
+      state.killed.set(k, { ...x, sql: qs.find((q) => qkey(q) === k)?.sql, at });
+      if (x.status !== "error") state.sel.delete(k);
+    }
+    const c = r.counts ?? {};
+    const parts = Object.entries(c).map(([s, n]) => `${n} ${KILL_LABEL[s]?.[1] ?? s}`);
+    S2.toast(`Kill: ${parts.join(", ")}`, c.error ? "err" : "ok");
+  } catch (err) {
+    S2.toast(`Couldn't kill: ${err.message ?? err}`, "err");
+  } finally {
+    state.killing = false;
+    render();
+    refresh();
+  }
+}
+
+function queryTools(d, names) {
+  const n = pickedQueries(d).length;
+  const anyOpen = state.expandAll || [...state.open].some((k) => !k.startsWith("recent:"));
+  return h("div", { class: "cm-q-tools" },
+    h("button", { class: "s2-btn danger", disabled: !n || state.killing, title: "KILL QUERY for each selected query, after you confirm",
+      onclick: () => killSelected(d, names) }, state.killing ? h("span", { class: "s2-spinner" }) : null, `Kill selected (${n})`),
+    h("button", { class: "s2-btn", disabled: !n, title: "Copy the full SQL of the selected queries", onclick: () => copySelected(d, names) }, `Copy selected (${n})`),
+    n ? h("button", { class: "s2-btn ghost", onclick: () => { state.sel.clear(); render(); } }, "Clear selection") : null,
+    h("span", { class: "s2-spacer" }),
+    h("button", { class: "s2-btn ghost", disabled: state.expandAll && !state.closed.size, title: "Open every row (SQL shown up to six lines; Show more for the rest)",
+      onclick: () => setAllOpen(true) }, "Expand all"),
+    h("button", { class: "s2-btn ghost", disabled: !anyOpen, title: "Close every row: one line of SQL each", onclick: () => setAllOpen(false) }, "Collapse all"));
 }
 
 // Statements the aggregators ran in the last minute (plan cache): the many short queries that finish
@@ -1345,6 +1483,7 @@ function queriesTab(d, names) {
       S2.tableActions({ name: "running-queries", what: "the queries running on SingleStore right now (Cluster Monitor)",
         get: () => ({ columns: ["Node", "Conn", "User", "Database", "Seconds", "State", "Query"],
           rows: d.queries.map((q) => [names[q.node_id] ?? q.node, q.id, q.user, q.database, q.seconds, q.state || q.command, q.sql]) }) })),
+    queryTools(d, names),
     queriesTable(d.queries, names, d.finished ?? []),
     h("div", { class: "cm-section" },
       h("h2", {}, `Ran in the last ${recentSpan(d)} (${(d.recent ?? []).length})`),
@@ -1377,7 +1516,12 @@ function accept(data) {
   state.error = null;
   if (data.history) state.history = data.history;
   const live = new Set([...data.queries.map(qkey), ...(data.recent ?? []).map((r) => `recent:${r.node_id}:${r.database}:${r.sql}`)]);
-  for (const k of state.open) if (!live.has(k)) state.open.delete(k);
+  // Running queries: picks, closed / full rows and kill results last while the same statement runs (keyed by node + id).
+  const running = new Map(data.queries.map((q) => [qkey(q), q]));
+  for (const [k, sql] of state.sel) { const q = running.get(k); if (!q || q.sql !== sql || !canKill(q)) state.sel.delete(k); }
+  const rows = new Set([...data.queries, ...data.finished].map(rowKey));
+  for (const set of [state.open, state.closed, state.full]) for (const k of set) if (!rows.has(k) && !live.has(k)) set.delete(k);
+  for (const [k, r] of state.killed) if (Date.now() - r.at > FINISHED_KEEP_MS) state.killed.delete(k);
   reportContext();
 }
 
