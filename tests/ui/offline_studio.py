@@ -40,17 +40,48 @@ def monitor_data(include_internal: bool = False) -> dict[str, Any]:
 
     running = "SELECT COUNT(*) FROM orders WHERE region = 'north'"
     recent = "SELECT * FROM SASDP.prices WHERE sku = ^"
+    queries = [{"node_id": 1, "node": "agg1", "id": 77, "user": "sas", "client": "10.0.0.5:5000", "database": "SASDP",
+                "command": "Query", "seconds": 2, "state": "executing", "sql": running, "transaction": None,
+                "resource_pool": None, "queued_reason": None, "own": False,
+                "stmt": history_store.statement_key(running, "SASDP")}]
+    if os.environ.get("OFFLINE_MONITOR_KILL"):
+        queries = [q for q in [*queries, *_kill_queries()] if (q["node_id"], q["id"]) not in KILLED]
     return {
         "generated_at": "2026-12-05T09:00:00+00:00", "sample_seconds": 5.0, "include_internal": include_internal,
         "nodes": [], "idle_connections": 3, "recent_seconds": 300,
-        "queries": [{"node_id": 1, "node": "agg1", "id": 77, "user": "sas", "client": "10.0.0.5:5000", "database": "SASDP",
-                     "command": "Query", "seconds": 2, "state": "executing", "sql": running, "transaction": None,
-                     "resource_pool": None, "queued_reason": None, "own": False,
-                     "stmt": history_store.statement_key(running, "SASDP")}],
+        "queries": queries,
         "recent": [{"node_id": 1, "node": "agg1", "database": None, "sql": recent, "runs": 12, "rollbacks": 0, "avg_ms": 0.4,
                     "ago_s": 3, "own": False, "stmt": history_store.statement_key(recent, None, parameterized=True)}],
         "saved": saved_sql.keys(), "history": [], "history_seconds": 900,
     }
+
+
+# OFFLINE_MONITOR_KILL=1: more running queries for the Queries tab's select / kill / copy / collapse tests (a long
+# report, the Studio's own read), and the kill check answered from this list (a killed query leaves it).
+LONG_SQL = ("SELECT region,\n" + "".join(f"       SUM(amount_{i}) AS total_{i},\n" for i in range(30))
+            + "       COUNT(*) AS n\nFROM sales\nGROUP BY region -- END_OF_LONG_SQL")
+OWN_SQL = "/* s2-cluster-monitor */ SELECT NODE_ID FROM information_schema.MV_NODES"
+KILLED: set[tuple[int, int]] = set()
+
+
+def _kill_queries() -> list[dict[str, Any]]:
+    base = {"client": "10.0.0.6:5001", "command": "Query", "state": "executing", "transaction": None, "resource_pool": None,
+            "queued_reason": None, "stmt": None}
+    return [{**base, "node_id": 2, "node": "agg2", "id": 78, "user": "etl", "database": "SASDP", "seconds": 75, "sql": LONG_SQL,
+             "own": False},
+            {**base, "node_id": 1, "node": "agg1", "id": 79, "user": "sas", "database": None, "seconds": 0, "sql": OWN_SQL, "own": True}]
+
+
+def _processlist(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    for q in monitor_data()["queries"]:
+        if (q["node_id"], q["id"]) == (params[0], params[1]):
+            return [{"USER": q["user"], "COMMAND": q["command"], "INFO": q["sql"]}]
+    return []
+
+
+def _kill(sql: str) -> None:
+    _, _, conn_id, node_id = sql.split()  # KILL QUERY <id> <node_id>
+    KILLED.add((int(node_id), int(conn_id)))
 
 
 class FakeCluster:
@@ -88,6 +119,8 @@ def main() -> None:
     query_history.collect = history_data
     cluster_monitor.collect = lambda include_internal=False: monitor_data(include_internal)
     cluster_monitor.history = lambda: []
+    cluster_monitor._query = _processlist  # the kill check (the Queries tab's data comes from monitor_data)
+    cluster_monitor._execute = _kill
     cluster = FakeCluster()
     saved_sql._q = cluster.q
     trace_guard._q = cluster.q
