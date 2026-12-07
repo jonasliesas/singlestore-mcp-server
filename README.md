@@ -2187,6 +2187,45 @@ desktop window.
 - **Needs** Claude Code installed and logged in (`claude`, then `/login`,
   once). It uses your Claude plan like any other Claude Code session.
 
+### Chat
+
+**The Chat view** (rail; Ctrl+K → *Chat* or *Ask Claude in the Chat…*) is a conversation with Claude inside
+Studio, the same way the migration app's chat works: Claude Code headless on your account, answers streamed as
+Markdown (a `sql` block has **Open in SQL Editor** and **Copy**), its tool calls as one-line steps, **Stop**.
+
+- **Knows what you look at:** each message carries the Workspace context - the view, the active connection,
+  database and selected table, and the view's own summary - shown as chips you can remove before sending.
+- **Runs Studio's own tools** through one MCP server (`chat_mcp.py`, tools `tools` / `help` / `call`) that
+  forwards to this Studio on 127.0.0.1, behind [`chat_tools.csv`](src/singlestore_mcp/chat_tools.csv):
+  *read* runs (`run_sql` only for read-only statements), *do* runs and is listed (a new SQL tab, a saved
+  statement), *confirm* is a card you **Confirm** or **Decline** (kill queries, pipeline start / stop / create /
+  drop / alter, security changes, workload runs, Analyze, SQL Editor / SAS execution, `run_sql` writes; an
+  unknown tool too), *never* is refused (connections, sign-ins, secrets, settings, the assistants, the chat
+  itself). PROFILE on a SAS EP call is always refused. Claude Code gets no shell, file or web tools.
+- **Kept:** conversations live in `SINGLESTORE_MCP_HOME/chats/<id>/` (rename, delete) and survive a restart;
+  a conversation goes on in the same Claude Code session, or a new one with its text when that session is gone.
+- **Limits** (Settings → *Assistant*): minutes and steps per message, USD per message and per conversation,
+  how long a card waits. Server mode with the assistants off: the view says so and starts nothing.
+
+#### Claude accounts
+
+The Chat view and the in-view assistants share one setup in Settings → *Assistant*: the **Claude account**,
+the **model** (Sonnet / Opus / Haiku, or *Account default*) and the effort. A conversation keeps the account
+it started on, and shows the model Claude Code reported.
+
+- *default*: your own Claude Code login.
+- *company*: Claude Code with the variables of the company's account (e.g. Microsoft Foundry), from
+  `SINGLESTORE_MCP_HOME/claude_accounts.json` - the migration app's format - or the environment variable
+  `SINGLESTORE_MCP_CLAUDE_COMPANY_ENV` (a JSON object, wins over the file). Never put them in the repo or in
+  `settings.json`; Studio never logs them, and strips other secrets from Claude Code's environment.
+- *endpoint accounts*: an Anthropic-compatible endpoint (e.g. an open model on your own GPU); open models ask
+  you first for every action, or may only read (`"may": {"chat_actions": "off"}`).
+
+```json
+{"company": {"label": "SAS", "env": {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_RESOURCE": "..."}, "model": "sonnet"},
+ "gpu": {"endpoint": "http://gpu-host:8000", "models": ["qwen3-coder"], "kind": "open"}}
+```
+
 ### Browser and desktop window
 
 **↗ Open in browser** reopens the current view full-window in your browser,
@@ -2311,7 +2350,8 @@ and chat answers come from the in-app assistant.
   the Security view; it can only make things stricter than your privileges).
 - *Monitoring*: alert checks on / off and their interval, the metrics sample interval and how long metrics
   are kept (and a Cluster Monitor refresh interval the Cluster Monitor doesn't read yet).
-- *Assistant*: model, effort and answer timeout of the in-app assistant.
+- *Assistant*: Claude account, model, effort and answer timeout of the in-app assistants, and the Chat
+  view's limits (see [Chat](#chat)).
 
 Each line says when it applies (at once, next run, new tabs, when the view opens). A setting that one of the
 environment variables below also sets shows *Set by environment variable …* and can't be changed there: the
@@ -2329,6 +2369,9 @@ All optional, as environment variables of the MCP server:
 | `SINGLESTORE_MCP_IMAGE_DOMAINS` | GitHub raw hosts | Image hosts allowed in notebook text cells inside Claude |
 | `SINGLESTORE_MCP_CLAUDE` | `claude` on PATH | Claude Code executable for the in-app assistant |
 | `SINGLESTORE_MCP_ASSISTANT_MODEL` / `_EFFORT` | `sonnet` / `medium` | The *Balanced* assistant profile |
+| `SINGLESTORE_MCP_CLAUDE_ACCOUNT` | `default` | The Claude account of the Chat and the assistants |
+| `SINGLESTORE_MCP_CLAUDE_COMPANY_ENV` | (none) | The company account's variables as a JSON object (instead of `claude_accounts.json`) |
+| `SINGLESTORE_MCP_CHAT_MINUTES` / `_MAX_TURNS` / `_BUDGET_USD` / `_TOTAL_USD` / `_CONFIRM_SECONDS` | `15` / `80` / `3` / `30` / `300` | The Chat's limits (normally set in Settings) |
 | `SINGLESTORE_MCP_ASSISTANT_TIMEOUT` | `300` | Seconds before an answer is abandoned |
 | `SINGLESTORE_MCP_STATEMENT_TIMEOUT_MIN` | `60` | Minutes a SQL Editor statement may run before it's stopped (`0` = no limit; normally set in Settings) |
 | `SINGLESTORE_MCP_LOAD_LIMIT_MB` | `100` | Load file into table: above this size the pipeline route is recommended and loading through this computer needs a second confirmation |
