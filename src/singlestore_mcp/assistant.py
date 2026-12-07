@@ -11,8 +11,11 @@ one MCP server: this package started with ``--serve-readonly``, which offers
 only schema lookups and read-only queries (the Query Grid's read-only guard).
 Each editor keeps one Claude session, so follow-up questions have context.
 
+The account and model are Studio's one LLM setup (``claude_accounts``: Settings -> Assistant -> Claude account,
+the PC's claude_accounts.json), shared with the Chat view.
+
 Settings (environment variables, all optional):
-  SINGLESTORE_MCP_CLAUDE            path to the claude executable
+  SINGLESTORE_MCP_CLAUDE            path to the claude executable (or a JSON list: a command and its arguments)
   SINGLESTORE_MCP_ASSISTANT_MODEL   model for the "balanced" profile (default sonnet)
   SINGLESTORE_MCP_ASSISTANT_EFFORT  effort for the "balanced" profile (default medium)
   SINGLESTORE_MCP_ASSISTANT_TIMEOUT seconds before an answer is abandoned (default 300)
@@ -91,6 +94,8 @@ def find_claude() -> str | None:
         return None
     configured = os.environ.get("SINGLESTORE_MCP_CLAUDE")
     if configured:
+        if configured.lstrip().startswith("["):  # a command with its arguments (claude_accounts.cli_command)
+            return configured
         return configured if Path(configured).exists() else None
     found = shutil.which("claude")
     if not found:
@@ -125,12 +130,17 @@ def _mcp_config(workdir: Path) -> Path:
     return path
 
 
-def _profile(name: str | None) -> tuple[str | None, str | None]:
-    if name == "balanced" or name not in PROFILES:
-        from . import settings_store  # Settings → Assistant (the SINGLESTORE_MCP_ASSISTANT_* variables win)
+def _profile(name: str | None, account: str | None = None) -> tuple[str | None, str | None]:
+    """(model, effort) of a profile on the account (Settings -> Assistant; the SINGLESTORE_MCP_ASSISTANT_* variables
+    win): balanced - the Settings model and effort; fast / thorough - their alias, or the account's own model on a
+    model server (Claude's aliases mean nothing there)."""
+    from . import claude_accounts as ca
 
-        return settings_store.get("assistant.model"), settings_store.get("assistant.effort")
-    return PROFILES[name]
+    account = account or ca.chosen_account()
+    if name == "balanced" or name not in PROFILES:
+        return ca.model_for(account) or None, ca.effort_for(account)
+    alias, effort = PROFILES[name]
+    return ca.model_for(account, alias) or None, ca.effort_for(account, effort) if effort else None
 
 
 _NOTEBOOK_PROMPT = """\
@@ -233,7 +243,14 @@ def status() -> dict[str, Any]:
             "available": False,
             "reason": "Claude Code (the `claude` command) isn't installed or isn't on PATH for the MCP server.",
         }
-    return {"available": True, "claude": claude, "profiles": list(PROFILES), "default_profile": DEFAULT_PROFILE}
+    from . import claude_accounts as ca
+
+    account = ca.chosen_account()
+    ok, why = ca.available(account)
+    if not ok:
+        return {"available": False, "reason": f"Settings -> Assistant -> Claude account: {why}"}
+    return {"available": True, "claude": claude, "profiles": list(PROFILES), "default_profile": DEFAULT_PROFILE,
+            "account": account, "account_label": ca.account_label(account)}
 
 
 # ------------------------------------------------------------------ workers
@@ -263,12 +280,16 @@ class _Job:
 
 class _Worker:
     def __init__(self, claude: str, editor_id: str, profile: str | None, session: str | None, kind: str = "sql_editor"):
+        from . import claude_accounts as ca
+
         workdir = _workdir()
         self.editor_id = editor_id
         self.profile = profile
+        self.sig = _signature(profile)
+        account, model, effort = self.sig[1:]
         self.session = session or str(uuid.uuid4())
         args = [
-            claude, "-p",
+            *ca.cli_command(claude), "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--tools", "",
@@ -279,16 +300,18 @@ class _Worker:
             "--append-system-prompt", _system_prompt(kind),
         ]
         args += ["--resume", session] if session else ["--session-id", self.session]
-        model, effort = _profile(profile)
         if model:
             args += ["--model", model]
         if effort:
             args += ["--effort", effort]
+        # The account's environment (refused when this PC has no such account: the question says why); its read-only
+        # server uses the active connection.
+        env = ca.account_env(account, _connections.apply_env(dict(os.environ)), model or "")
         self.proc = subprocess.Popen(
             args, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            env=_connections.apply_env(dict(os.environ)),  # its read-only server uses the active connection
+            env=env,
         )
         self.last_used = time.time()
         self.job: _Job | None = None
@@ -344,6 +367,15 @@ class _Worker:
         threading.Thread(target=reap, daemon=True).start()
 
 
+def _signature(profile: str | None) -> tuple[str | None, str, str | None, str | None]:
+    """(profile, account, model, effort) a worker runs with: another account or model in Settings starts a new one."""
+    from . import claude_accounts as ca
+
+    account = ca.chosen_account()
+    model, effort = _profile(profile, account)
+    return profile, account, model, effort
+
+
 _jobs: dict[str, _Job] = {}
 _workers: dict[str, _Worker] = {}
 _sessions: dict[str, str] = {}  # editor id -> Claude session id (survives worker restarts)
@@ -355,7 +387,7 @@ _reaper_started = False
 def _worker_for(claude: str, editor_id: str, profile: str | None, kind: str = "sql_editor") -> _Worker:
     """The editor's running worker for this profile, starting one if needed. Call with _lock held."""
     worker = _workers.pop(editor_id, None)
-    if worker and worker.alive() and worker.profile == profile:
+    if worker and worker.alive() and worker.sig == _signature(profile):
         _workers[editor_id] = worker
         return worker
     if worker:
@@ -413,7 +445,7 @@ def _close_all() -> None:
 def warm(editor_id: str, profile: str | None = None, kind: str = "sql_editor") -> bool:
     """Start the editor's worker ahead of its first question (no model call)."""
     claude = find_claude()
-    if not claude:
+    if not claude or not status()["available"]:
         return False
     with _lock:
         if editor_id not in _jobs:
@@ -507,8 +539,9 @@ def ask(
     starts.
     """
     claude = find_claude()
-    if not claude:
-        raise LookupError(status()["reason"])
+    st = status()
+    if not claude or not st["available"]:
+        raise LookupError(st["reason"])
     digest = hashlib.sha256((prompt if retry_key is None else retry_key).encode("utf-8")).hexdigest()
     with _lock:
         running = _jobs.get(editor_id)

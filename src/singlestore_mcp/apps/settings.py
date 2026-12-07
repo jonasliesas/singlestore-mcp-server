@@ -12,6 +12,7 @@ from typing import Any
 from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import alerts, server_mode, settings_store
+from .. import claude_accounts as ca
 from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
 
 URI = "ui://singlestore/settings.html"
@@ -44,6 +45,30 @@ def _alerts_interval() -> int | None:
         return None
 
 
+ACCOUNT = "assistant.account"
+
+
+def _account_choice(item: dict[str, Any]) -> None:
+    """The Claude account as a choice of this PC's accounts (names and labels only, never their env)."""
+    try:
+        rows = ca.accounts_info()["accounts"]
+    except Exception:  # noqa: BLE001 - the plain text field stays
+        return
+    item["kind"] = "choice"
+    item["choices"] = [{"value": r["account"],
+                        "label": r["label"] + ("" if r.get("available") else " (not on this PC)")} for r in rows]
+    if item["value"] not in {r["account"] for r in rows}:
+        item["choices"].append({"value": item["value"], "label": f"{item['value']} (unknown)"})
+
+
+def _accounts_note() -> str:
+    """Where the accounts come from: the file's path and whether a company account is set up (no values)."""
+    company = "set up" if ca.available("company")[0] else "not set up"
+    return (f"Claude accounts: the default login, a company account ({company}: {ca.COMPANY_ENV_VAR} or the file) and "
+            f"endpoint accounts from {ca.accounts_file()}. The Chat view and Ask Claude use the same account and model; "
+            "a conversation keeps the account it started on.")
+
+
 def collect() -> dict[str, Any]:
     """The settings with their values, plus what the view needs to say about server mode and the assistants."""
     d = settings_store.describe()
@@ -59,9 +84,13 @@ def collect() -> dict[str, Any]:
     })
     for s in items:
         s["applies_text"] = _APPLIES.get(s["applies"], s["applies"])
+        if s["key"] == ACCOUNT:
+            _account_choice(s)
     notes: dict[str, str] = {}
     if not server_mode.assistant_enabled():
         notes["assistant"] = server_mode.ASSISTANT_OFF
+    else:
+        notes["assistant"] = _accounts_note()
     if server_mode.enabled():
         notes["general"] = "Studio on a server: these settings are yours only (kept in your own Studio folder)."
     d["notes"] = notes
@@ -121,6 +150,8 @@ def settings_save(changes: dict) -> CallToolResult:
     """Save the user's changed settings (``{key: value}``) from the Settings view; all or none. Values are checked and
     clamped to their limits; settings set by an environment variable are refused. Changes only local preferences."""
     changes = dict(changes or {})
+    if ACCOUNT in changes and str(changes[ACCOUNT]) not in ca.account_names():
+        raise ValueError(f"Claude account: one of {', '.join(ca.account_names())}")
     interval = changes.pop(ALERTS_INTERVAL, None)
     before = settings_store.values()
     after = settings_store.set_many(changes) if changes else before

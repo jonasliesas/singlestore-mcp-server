@@ -59,7 +59,8 @@ SECTIONS = {
     "sas": ("SAS", "SAS runs from the SQL Editor (PROC SQL, FedSQL, CAS) and loads into CAS."),
     "security": ("Security", "How the Security view opens, and whether it may run changes at all."),
     "monitoring": ("Monitoring", "Alerts, Cluster Monitor and the metrics this Studio keeps."),
-    "assistant": ("Assistant", "The in-app Claude assistants (Ask Claude in the SQL Editor and the Notebook)."),
+    "assistant": ("Assistant", "Studio's Claude: the Chat view and Ask Claude in the SQL Editor, Notebook, Query History "
+                              "and Workload - one account and model for all of them, and the Chat's limits."),
 }
 
 SECURITY_FLAGS = ("all", "super", "grant_option", "any_host", "no_pw_expiry", "locked", "unused", "require_ssl")
@@ -131,9 +132,17 @@ SPECS: tuple[Spec, ...] = (
          "Metrics samples older than this are deleted.",
          "int", 7, lo=1, hi=400, unit="days", env="SINGLESTORE_MCP_METRICS_RETENTION_DAYS"),
     # ---------------------------------------------------------------- Assistant
+    Spec("assistant.account", "assistant", "Claude account",
+         "Which Claude the Chat view and every Ask Claude run on: this PC's own Claude login, the company's account "
+         "(its variables in claude_accounts.json in your Studio folder, e.g. Microsoft Foundry) or a model server "
+         "named there. A conversation keeps the account it started on.",
+         "text", "default", max_len=32, env="SINGLESTORE_MCP_CLAUDE_ACCOUNT", applies="next_run"),
     Spec("assistant.model", "assistant", "Model",
-         "The Claude model of the \"balanced\" assistant (the default). Fast and thorough keep their own.",
-         "choice", "sonnet", choices=("sonnet", "opus", "haiku"), labels=("Sonnet", "Opus", "Haiku"),
+         "The Claude model of the Chat view and the \"balanced\" assistant (the default); a conversation can pick its "
+         "own. Fast and thorough keep their own. Account default: the account's model in claude_accounts.json, else "
+         "Claude Code's own. A model server always uses its own models.",
+         "choice", "sonnet", choices=("sonnet", "opus", "haiku", "default"),
+         labels=("Sonnet", "Opus", "Haiku", "Account default"),
          env="SINGLESTORE_MCP_ASSISTANT_MODEL", applies="next_run"),
     Spec("assistant.effort", "assistant", "Effort",
          "How hard the balanced assistant thinks.", "choice", "medium", choices=("low", "medium", "high"),
@@ -141,6 +150,22 @@ SPECS: tuple[Spec, ...] = (
     Spec("assistant.timeout_s", "assistant", "Answer timeout",
          "An assistant answer taking longer than this is stopped.",
          "int", 300, lo=30, hi=3600, unit="s", env="SINGLESTORE_MCP_ASSISTANT_TIMEOUT"),
+    Spec("assistant.chat_minutes", "assistant", "Chat: minutes per message",
+         "A Chat answer still running after this long is stopped (the conversation goes on with the next message).",
+         "int", 15, lo=1, hi=240, unit="min", env="SINGLESTORE_MCP_CHAT_MINUTES", applies="next_run"),
+    Spec("assistant.chat_max_turns", "assistant", "Chat: steps per message",
+         "A Chat answer is stopped after this many steps (Claude's messages and tool calls).",
+         "int", 80, lo=5, hi=1000, unit="steps", env="SINGLESTORE_MCP_CHAT_MAX_TURNS", applies="next_run"),
+    Spec("assistant.chat_budget_usd", "assistant", "Chat: USD per message",
+         "A Chat answer that cost more than this is pointed out in the conversation (split the next question).",
+         "int", 3, lo=1, hi=100, unit="USD", env="SINGLESTORE_MCP_CHAT_BUDGET_USD", applies="next_run"),
+    Spec("assistant.chat_total_usd", "assistant", "Chat: USD per conversation",
+         "A conversation stops at this cost (Claude Code's own budget limit); start a new one to go on.",
+         "int", 30, lo=1, hi=1000, unit="USD", env="SINGLESTORE_MCP_CHAT_TOTAL_USD", applies="next_run"),
+    Spec("assistant.chat_confirm_s", "assistant", "Chat: confirm timeout",
+         "How long an answer waits for you to confirm an action card; after that it ends its turn and the card waits "
+         "(confirm it later and the action runs then).",
+         "int", 300, lo=10, hi=3600, unit="s", env="SINGLESTORE_MCP_CHAT_CONFIRM_SECONDS", applies="next_run"),
 )
 BY_KEY = {s.key: s for s in SPECS}
 
@@ -391,6 +416,14 @@ def security_prefs() -> dict[str, Any]:
     return {"default_tab": get("security.default_tab"), "unused_days": get("security.unused_days"),
             "flags": list(get("security.flags")), "only_groups_with_users": bool(get("security.only_groups_with_users")),
             "pools_auto_refresh": bool(get("security.pools_auto_refresh")), "change_mode": get("security.change_mode")}
+
+
+def chat_limits() -> dict[str, Any]:
+    """The Chat view's limits: per message (minutes, steps, USD) and per conversation (USD), and how long an answer
+    waits for the user's confirmation."""
+    return {"minutes": get("assistant.chat_minutes"), "steps": get("assistant.chat_max_turns"),
+            "budget_usd": get("assistant.chat_budget_usd"), "total_usd": get("assistant.chat_total_usd"),
+            "confirm_seconds": get("assistant.chat_confirm_s")}
 
 
 def ui_prefs() -> dict[str, Any]:
