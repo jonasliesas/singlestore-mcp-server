@@ -1,0 +1,264 @@
+tool,policy,when,why
+alerts,read,,reads only
+alerts_ack,do,,marks alerts as seen
+alerts_badge,read,,reads only
+alerts_check_now,read,,reads only
+alerts_clear,confirm,,"deletes saved statements, tests, workloads or their runs"
+alerts_data,read,,reads only
+alerts_update,confirm,,changes the alert rules
+alter_pipeline,confirm,,changes a pipeline on the cluster
+app_page,never,,the Workspace's own page plumbing
+browser_link,read,,reads only
+browser_reset_links,never,,a new browser-view token closes every open tab: the user's own action
+capture_start,confirm,,changes the event trace on the cluster while it captures
+capture_status,read,,reads only
+capture_stop,do,,stops a run the user started (the rows read so far stay)
+cas_caslib_code,read,,reads only
+cas_caslibs,read,,reads only
+cas_columns,read,,reads only
+cas_load_info,read,,reads only
+cas_load_table,confirm,,changes the CAS session's tables (memory on the SAS server)
+cas_reload_tables,confirm,,changes the CAS session's tables (memory on the SAS server)
+cas_session_loads,read,,reads only
+cas_tables,read,,reads only
+cas_unload_table,confirm,,changes the CAS session's tables (memory on the SAS server)
+chat_confirm,never,,the chat itself: the user's own controls
+chat_delete,never,,the chat itself: the user's own controls
+chat_info,never,,the chat itself: the user's own controls
+chat_list,never,,the chat itself: the user's own controls
+chat_load,never,,the chat itself: the user's own controls
+chat_model,never,,the chat itself: the user's own controls
+chat_rename,never,,the chat itself: the user's own controls
+chat_send,never,,the chat itself: the user's own controls
+chat_start,never,,the chat itself: the user's own controls
+chat_status,never,,the chat itself: the user's own controls
+chat_stop,never,,the chat itself: the user's own controls
+chat_warm,never,,the chat itself: the user's own controls
+cleanup_work_tables,read,,reads only
+cluster_config,read,,reads only
+cluster_monitor,read,,reads only
+cluster_monitor_backups,read,,reads only
+cluster_monitor_bottomless,read,,reads only
+cluster_monitor_data,read,,reads only
+cluster_monitor_disk,read,,reads only
+cluster_monitor_health,read,,reads only
+cluster_monitor_history,read,,reads only
+cluster_monitor_io,read,,reads only
+cluster_monitor_kill,confirm,,kills a query on the cluster
+cluster_monitor_memory,read,,reads only
+cluster_monitor_remote_stats,read,,reads only
+config_data,read,,reads only
+connection_activate,never,,"connections, passwords and sign-ins are changed in Connect only"
+connection_delete,never,,"connections, passwords and sign-ins are changed in Connect only"
+connection_health,read,,reads only
+connection_helios_ca,never,,"connections, passwords and sign-ins are changed in Connect only"
+connection_save,never,,"connections, passwords and sign-ins are changed in Connect only"
+connection_sso_sign_in,never,,"connections, passwords and sign-ins are changed in Connect only"
+connection_test,never,,"connections, passwords and sign-ins are changed in Connect only"
+connections_state,read,,reads only
+connections_window,read,,reads only
+create_pipeline,confirm,,changes a pipeline on the cluster
+describe_table,read,,reads only
+drop_pipeline,confirm,,changes a pipeline on the cluster
+files_browse,read,,reads only
+files_delete,confirm,,"deletes, renames or creates files or folders"
+files_rename,confirm,,"deletes, renames or creates files or folders"
+get_pipeline_ddl,read,,reads only
+list_connections,read,,reads only
+list_databases,read,,reads only
+list_pipelines,read,,reads only
+list_tables,read,,reads only
+load_file_browse,read,,reads only
+load_file_cancel,do,,stops a run the user started (the rows read so far stay)
+load_file_info,read,,reads only
+load_file_pipeline,read,,reads only
+load_file_preview,read,,reads only
+load_file_start,confirm,,loads a file into a table on the cluster
+load_file_status,read,,reads only
+load_file_target,read,,reads only
+notebook,read,,reads only
+notebook_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
+notebook_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
+notebook_environment,read,,reads only
+notebook_environment_install,never,,installs software on this machine: the user does it in the Notebook
+notebook_files,read,,reads only
+notebook_kernel_control,confirm,,"interrupts, restarts or shuts down a notebook kernel"
+notebook_kernel_start,do,,starts a notebook kernel or the SAS session ahead (no user code runs)
+notebook_kernel_state,read,,reads only
+notebook_open,read,,reads only
+notebook_packages,read,,reads only
+notebook_packages_install,never,,installs software on this machine: the user does it in the Notebook
+notebook_poll,read,,reads only
+notebook_run,confirm,,"runs code in the notebook (Python, SQL or SAS)"
+notebook_sas_cell,confirm,,"runs code in the notebook (Python, SQL or SAS)"
+notebook_sas_python,confirm,,"runs code in the notebook (Python, SQL or SAS)"
+notebook_sas_python_status,read,,reads only
+notebook_save,confirm,,writes or replaces a file (local or on SAS Viya)
+pipeline_errors,read,,reads only
+pipeline_form_apply,confirm,,changes a pipeline on the cluster
+pipeline_form_columns,read,,reads only
+pipeline_form_load,read,,reads only
+pipeline_form_preview,read,,reads only
+pipeline_monitor,read,,reads only
+pipeline_monitor_data,read,,reads only
+pipeline_status,read,,reads only
+presenter_labels,read,,reads only
+query_advisor_report,read,,reads only
+query_grid,read,,reads only
+query_grid_rows,read,,reads only
+query_history,read,,reads only
+query_history_advisor,read,,reads only
+query_history_answer,read,,reads only
+query_history_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
+query_history_ask_cancel,never,,another assistant: the chat answers itself (no Claude inside Claude)
+query_history_assistant,read,,reads only
+query_history_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
+query_history_compare_cancel,do,,stops a run the user started (the rows read so far stay)
+query_history_compare_candidates,read,,reads only
+query_history_compare_start,confirm,,"runs statements against two tables on the cluster, several times"
+query_history_compare_status,read,,reads only
+query_history_data,read,,reads only
+query_history_event,read,,reads only
+query_history_plan_tuning,read,,reads only
+query_history_profile,confirm,,PROFILE runs the statement once more on the cluster
+query_history_trend_runs,read,,reads only
+query_history_trends,read,,reads only
+query_history_tuning,read,,reads only
+query_history_usage,read,,reads only
+resource_pool_status,read,,reads only
+restart_server,never,,restarts the server the chat runs in: the user's own action
+run_sql,confirm,sql=readonly:read,"runs any SQL: a read-only SELECT / WITH reads, anything else asks first"
+sas9_libraries,confirm,,signs on to SAS 9 from the SAS session
+sas_capture_save,do,,saves a workload or a test in this Studio (nothing runs)
+sas_classify,read,,reads only
+sas_columns,read,,reads only
+sas_connection_activate,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_connection_delete,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_connection_save,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_connections_state,read,,reads only
+sas_execute,confirm,,runs SAS code that writes outside WORK / CASUSER
+sas_fedsql_check,read,,reads only
+sas_history_lookup,read,,reads only
+sas_libraries,read,,reads only
+sas_library_code,read,,reads only
+sas_lookup_columns,read,,reads only
+sas_prewarm,do,,starts a notebook kernel or the SAS session ahead (no user code runs)
+sas_query,read,,reads only
+sas_rows,read,,reads only
+sas_run_status,read,,reads only
+sas_session_reset,confirm,,ends the SAS sessions of the Workspace
+sas_singlestore_log,read,,reads only
+sas_sources,read,,reads only
+sas_stop,do,,stops a run the user started (the rows read so far stay)
+sas_tables,read,,reads only
+sas_viya_save,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_viya_sign_in,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_viya_sign_out,never,,"connections, passwords and sign-ins are changed in Connect only"
+sas_viya_state,read,,reads only
+sas_viya_test,read,,reads only
+saved_sql_compare,read,,reads only
+saved_sql_delete_test,confirm,,"deletes saved statements, tests, workloads or their runs"
+saved_sql_list,read,,reads only
+saved_sql_remove,confirm,,"deletes saved statements, tests, workloads or their runs"
+saved_sql_restore_trace,confirm,,sets the cluster's event trace back
+saved_sql_save,do,,saves a workload or a test in this Studio (nothing runs)
+saved_sql_test,read,,reads only
+saved_sql_test_workload,read,,reads only
+schema_explorer,read,,reads only
+schema_explorer_analyze,confirm,,runs ANALYZE TABLE (changes table statistics)
+schema_explorer_analyze_plan,read,,reads only
+schema_explorer_cleanup_drop,confirm,,drops tables / views on the cluster
+schema_explorer_cleanup_scan,read,,reads only
+schema_explorer_cleanup_settings,read,,reads only
+schema_explorer_databases,read,,reads only
+schema_explorer_preview,read,,reads only
+schema_explorer_reshard,read,,reads only
+schema_explorer_reshard_script,read,,reads only
+schema_explorer_skew,read,,reads only
+schema_explorer_table,read,,reads only
+schema_explorer_table_usage,read,,reads only
+schema_explorer_tables,read,,reads only
+security,read,,reads only
+security_admin_capabilities,read,,reads only
+security_audit,read,,reads only
+security_change_apply,confirm,,"changes users, roles, grants or resource pools on the cluster"
+security_change_plan,read,,reads only
+security_change_script,read,,reads only
+security_columns,read,,reads only
+security_pools,read,,reads only
+security_roles,read,,reads only
+security_tables,read,,reads only
+security_user_detail,read,,reads only
+security_users,read,,reads only
+security_views,read,,reads only
+security_who,read,,reads only
+settings_data,read,,reads only
+settings_reset,never,,the user's own preferences: changed in Settings only
+settings_save,never,,the user's own preferences: changed in Settings only
+sql_editor,read,,reads only
+sql_editor_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
+sql_editor_ask_cancel,never,,another assistant: the chat answers itself (no Claude inside Claude)
+sql_editor_assistant,read,,reads only
+sql_editor_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
+sql_editor_classify,read,,reads only
+sql_editor_execute,confirm,,"runs SQL the editor would ask about (writes, DDL)"
+sql_editor_files,read,,reads only
+sql_editor_history,read,,reads only
+sql_editor_history_clear,confirm,,"deletes saved statements, tests, workloads or their runs"
+sql_editor_history_entry,read,,reads only
+sql_editor_inbox,read,,reads only
+sql_editor_open_file,read,,reads only
+sql_editor_query,read,,reads only
+sql_editor_reply,never,,"answers into a SQL Editor's chat panel: for Claude Desktop, not this chat"
+sql_editor_rows,read,,reads only
+sql_editor_sas_functions,read,,reads only
+sql_editor_save_draft,do,,"a new SQL Editor tab, or its order / name / the active one (the Workspace's own state)"
+sql_editor_save_file,confirm,,writes or replaces a file (local or on SAS Viya)
+sql_editor_schema,read,,reads only
+sql_editor_state,read,,reads only
+sql_editor_stop,do,,stops a run the user started (the rows read so far stay)
+sql_editor_tab_activate,do,,"a new SQL Editor tab, or its order / name / the active one (the Workspace's own state)"
+sql_editor_tab_close,confirm,,closes a SQL Editor tab (an unsaved draft would go)
+sql_editor_tab_new,do,,"a new SQL Editor tab, or its order / name / the active one (the Workspace's own state)"
+sql_editor_tab_rename,do,,"a new SQL Editor tab, or its order / name / the active one (the Workspace's own state)"
+sql_editor_tab_reorder,do,,"a new SQL Editor tab, or its order / name / the active one (the Workspace's own state)"
+sql_editor_tabs,read,,reads only
+sql_editor_wait,read,,reads only
+start_pipeline,confirm,,changes a pipeline on the cluster
+stop_pipeline,confirm,,changes a pipeline on the cluster
+studio_chat,never,,the chat itself: the user's own controls
+studio_settings,read,,reads only
+test_pipeline,do,,TEST PIPELINE extracts a few rows without loading them
+use_connection,never,,"connections, passwords and sign-ins are changed in Connect only"
+user_privileges,read,,reads only
+viya_files_browse,read,,reads only
+viya_files_connection,read,,reads only
+viya_files_delete,confirm,,"deletes, renames or creates files or folders"
+viya_files_mkdir,confirm,,"deletes, renames or creates files or folders"
+viya_files_rename,confirm,,"deletes, renames or creates files or folders"
+who_can_access,read,,reads only
+workload,read,,reads only
+workload_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
+workload_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
+workload_chat_context,read,,reads only
+workload_compare,read,,reads only
+workload_define,do,,saves a workload or a test in this Studio (nothing runs)
+workload_delete,confirm,,"deletes saved statements, tests, workloads or their runs"
+workload_delete_run,confirm,,"deletes saved statements, tests, workloads or their runs"
+workload_from_history,read,,reads only
+workload_handoff_put,do,,saves a workload or a test in this Studio (nothing runs)
+workload_handoff_take,do,,saves a workload or a test in this Studio (nothing runs)
+workload_list,read,,reads only
+workload_overview,read,,reads only
+workload_parse_statements,read,,reads only
+workload_run,confirm,,runs a workload against the cluster
+workload_save,do,,saves a workload or a test in this Studio (nothing runs)
+workload_start,confirm,,runs a workload against the cluster
+workload_status,read,,reads only
+workload_stop,do,,stops a run the user started (the rows read so far stay)
+workload_test_statement,read,,reads only
+workload_tune,read,,reads only
+workload_update_statement,do,,saves a workload or a test in this Studio (nothing runs)
+workspace_home,read,,reads only
+workspace_home_data,read,,reads only
+workspace_palette,read,,reads only
