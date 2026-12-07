@@ -247,7 +247,8 @@ def _stored() -> dict[str, Any]:
     """The user's values from the file (valid ones only), cached by modification time."""
     path = _path()
     try:
-        mtime = path.stat().st_mtime_ns
+        st = path.stat()
+        mtime = (st.st_mtime_ns, st.st_size)  # the size too: two quick writes can share a timestamp
     except OSError:
         mtime = None
     with _lock:

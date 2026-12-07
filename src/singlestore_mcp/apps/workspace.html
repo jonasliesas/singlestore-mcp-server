@@ -126,6 +126,7 @@ const ICONS = {
   fullscreen: '<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>',
   present: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><line x1="12" y1="16" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/><circle cx="12" cy="10" r="2.5"/>',
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 // SAS SpeedyStore Studio's mark (a data store with speed streaks): the splash's logo, kept before the splash goes,
 // without its sheen and with its own gradient id (the splash's animations only apply inside the splash).
@@ -164,6 +165,7 @@ const VIEWS = {
   notebook: { label: "Notebook", title: "Notebook", uri: "ui://singlestore/notebook.html", tool: "notebook" },
   pipelines: { label: "Pipelines", title: "Pipeline Monitor", uri: "ui://singlestore/pipeline-monitor.html", tool: "pipeline_monitor" },
   connections: { label: "Connect", title: "Connections", uri: "ui://singlestore/connections.html", tool: "connections_window", bottom: true },
+  settings: { label: "Settings", title: "Settings", uri: "ui://singlestore/settings.html", tool: "studio_settings", bottom: true },
   cluster: { label: "Cluster", title: "Cluster Monitor", uri: "ui://singlestore/cluster-monitor.html", tool: "cluster_monitor" },
   history: { label: "History", title: "Query History", uri: "ui://singlestore/query-history.html", tool: "query_history" },
   security: { label: "Security", title: "Security", uri: "ui://singlestore/security.html", tool: "security" },
@@ -199,6 +201,7 @@ const ws = {
   titles: {},          // notebook tab -> title reported by the notebook
   lastNotebook: null,
   features: {},        // server mode switches from the opening result ({server, notebooks, assistant, user, notes})
+  prefs: {},           // the user's Settings the shell applies itself ({theme}); the Settings view sends changes
   sqlTabs: [],         // SQL tabs in order: {id, n, title, file, path, dirty} (server list + live updates)
   lastSql: null,       // id of the active SQL tab
 };
@@ -719,11 +722,24 @@ function deliver(view, msg) {
 const reply = (view, id, result) => send(view, { jsonrpc: "2.0", id, result });
 const replyError = (view, id, message, code = -32603) => send(view, { jsonrpc: "2.0", id, error: { code, message } });
 
+// Settings → General → Theme: "host" follows the host's theme (and its colours); light / dark override it for every view.
+const themeOverride = () => (ws.prefs.theme === "light" || ws.prefs.theme === "dark" ? ws.prefs.theme : null);
+const themeOf = (outer) => themeOverride() ?? outer.theme;
+const stylesOf = (outer) => (themeOverride() ? undefined : outer.styles);
+function applyTheme() {
+  const outer = S2.app?.getHostContext?.() ?? {};
+  const t = themeOf(outer);
+  if (t) S2.applyTheme(t);
+  for (const view of Object.keys(ws.frames)) {
+    send(view, { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: t, styles: stylesOf(outer) } });
+  }
+}
+
 function innerContext(view) {
   const outer = S2.app.getHostContext() ?? {};
   const rect = mainEl.getBoundingClientRect();
   return {
-    theme: outer.theme, styles: outer.styles, locale: outer.locale, timeZone: outer.timeZone, platform: outer.platform,
+    theme: themeOf(outer), styles: stylesOf(outer), locale: outer.locale, timeZone: outer.timeZone, platform: outer.platform,
     deviceCapabilities: outer.deviceCapabilities,
     // Views fill the workspace, so they get their full-height layouts.
     displayMode: "fullscreen", availableDisplayModes: ["fullscreen"],
@@ -758,6 +774,8 @@ window.addEventListener("message", async (ev) => {
   if (msg?.type === "s2-open-view" && msg.open_file) { openView(msg.view, { type: "s2-open-file", path: msg.open_file }); return; }
   if (msg?.type === "s2-open-view") { openView(msg.view, msg); return; }
   if (msg?.type === "s2-connection-changed") { connectionChanged(msg.name); return; }
+  // The Settings view saved: settings the shell applies itself (theme).
+  if (msg?.type === "s2-settings-changed") { ws.prefs = { ...ws.prefs, ...(msg.prefs ?? {}) }; applyTheme(); return; }
   // Another active SAS Viya connection (Connections, or a quick switch in the Schema Explorer / SQL Editor): tell the other views.
   if (msg?.type === "s2-sas-connection-changed") { for (const key of Object.keys(ws.frames)) if (key !== view) deliver(key, { type: "s2-sas-connection-changed", name: msg.name }); return; }
   if (msg?.type === "s2-alerts-changed") { pollAlerts(); return; }
@@ -943,6 +961,7 @@ function paletteItems() {
   add("Action", "Create pipeline…", () => openView("pipelines", { create_pipeline: true }));
   add("Action", "Refresh the current view", () => refreshView(ws.current), { detail: viewDef(ws.current)?.title });
   add("Action", ws.presenter ? "Presenter mode: off" : "Presenter mode: on", () => setPresenter(!ws.presenter));
+  add("Action", "Settings: statement timeout, defaults, security…", () => openView("settings"), { detail: "preferences" });
   for (const [key, v] of Object.entries(VIEWS)) add("View", v.title, () => openView(key === "notebook" ? (ws.lastNotebook ?? "notebook") : key));
   for (const t of ws.sqlTabs) add("SQL tab", sqlLabel(t), () => openView(sqlKey(t.id)), { detail: [t.dirty ? "unsaved" : null, t.database].filter(Boolean).join(" · ") });
   for (const f of pal.data?.recent_files ?? []) add("File", f.name, () => openPaletteFile(f.path), { detail: f.location ? `SAS ${f.location}` : "recent" });
@@ -1049,6 +1068,8 @@ const app = await S2.connect({
       // Server mode: local notebook kernels are off there; the Notebook stays in the rail for its Python in SAS cells
       // (PROC PYTHON in the user's own SAS Compute session), and says that only those and text cells run.
       ws.features = data.features ?? {};
+      ws.prefs = data.prefs ?? {};
+      if (themeOverride()) S2.applyTheme(themeOverride());
       buildShell();
       setPresenter(initialPresenter(), { save: false });
       await loadSqlTabs(data.tab_id, { early: true });  // sql_editor(new_tab=true) made that tab
@@ -1061,9 +1082,10 @@ const app = await S2.connect({
     }
   },
   onHostContext(ctx) {
-    // Theme and style changes reach every view.
+    // Theme and style changes reach every view (a theme chosen in Settings stays).
+    if (themeOverride()) S2.applyTheme(themeOverride());
     for (const view of Object.keys(ws.frames)) {
-      send(view, { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: ctx.theme, styles: ctx.styles } });
+      send(view, { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: themeOf(ctx), styles: stylesOf(ctx) } });
     }
   },
 });

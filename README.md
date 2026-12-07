@@ -256,8 +256,11 @@ server version's repository database (`SSSTUDIO`, the collector's writes) counts
   query on the cluster (`KILL QUERY` on its own connection, after checking on
   `PROCESSLIST` that it still runs this statement); the rows so far stay.
   The editor keeps at most 100,000 rows (about 128 MB) of one result
-  (`SINGLESTORE_MCP_EDITOR_MAX_ROWS`); a bigger one is marked *cut off at …*
-  and the statement is ended. Confirmed writes stream the same way (a statement
+  (*Settings → Max rows kept per result*, or `SINGLESTORE_MCP_EDITOR_MAX_ROWS`); a bigger one is marked *cut off at …*
+  and the statement is ended. A statement may run as long as *Settings → Statement timeout* allows
+  (default 60 min, `0` = no limit); then it's stopped like Stop does. One that returns nothing for a
+  while shows *… s so far* and keeps running (the editor asks again every ~20 s, so the 60 s limit of an
+  app's tool call no longer cuts it off). Confirmed writes stream the same way (a statement
   that returns rows pages like a SELECT; a DML shows its affected rows): they're
   sent once, never retried after a dropped connection, and run without the
   session row limit. SAS results page too (see *SAS* below).
@@ -2295,6 +2298,25 @@ and chat answers come from the in-app assistant.
 
 ### Settings
 
+**The Settings view** (rail, bottom; Ctrl+K → *Settings*) holds your own preferences, kept in
+`SINGLESTORE_MCP_HOME/settings.json` (per user, also on a Studio server; nothing changes on the cluster):
+
+- *General*: theme (follow the host, light, dark).
+- *SQL Editor*: statement timeout (default 60 min, `0` = no limit), max rows kept per result, the
+  database new tabs open on, *Continue on error* for new tabs.
+- *SAS*: *Capture SingleStore SQL* for new tabs (each tab still has its own switch under **⚙ SAS options**),
+  SAS job timeout, the size above which a CAS load asks first.
+- *Security*: the tab the view opens on, *Unused after* days, flag filters, *Only groups with users*,
+  resource pool auto-refresh, and *Security changes*: *Run after confirm* or *SQL script only* (nothing runs from
+  the Security view; it can only make things stricter than your privileges).
+- *Monitoring*: alert checks on / off and their interval, the metrics sample interval and how long metrics
+  are kept (and a Cluster Monitor refresh interval the Cluster Monitor doesn't read yet).
+- *Assistant*: model, effort and answer timeout of the in-app assistant.
+
+Each line says when it applies (at once, next run, new tabs, when the view opens). A setting that one of the
+environment variables below also sets shows *Set by environment variable …* and can't be changed there: the
+variable wins. The engine variables of the cluster itself are in **Config** (read-only).
+
 All optional, as environment variables of the MCP server:
 
 | Variable | Default | What it does |
@@ -2308,6 +2330,7 @@ All optional, as environment variables of the MCP server:
 | `SINGLESTORE_MCP_CLAUDE` | `claude` on PATH | Claude Code executable for the in-app assistant |
 | `SINGLESTORE_MCP_ASSISTANT_MODEL` / `_EFFORT` | `sonnet` / `medium` | The *Balanced* assistant profile |
 | `SINGLESTORE_MCP_ASSISTANT_TIMEOUT` | `300` | Seconds before an answer is abandoned |
+| `SINGLESTORE_MCP_STATEMENT_TIMEOUT_MIN` | `60` | Minutes a SQL Editor statement may run before it's stopped (`0` = no limit; normally set in Settings) |
 | `SINGLESTORE_MCP_LOAD_LIMIT_MB` | `100` | Load file into table: above this size the pipeline route is recommended and loading through this computer needs a second confirmation |
 | `SINGLESTORE_MCP_POOL_SIZE` | `8` | Database connections in the server's pool |
 | `SINGLESTORE_MCP_POOL_WAIT` | `120` | Seconds a call waits for a free pooled connection before it gives up with a readable error |

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings</title>
+<!--S2:HEAD-->
+<style>
+  .st-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .st-wrap { max-width: 860px; }
+  html[data-display-mode="fullscreen"] .st-scroll { max-height: calc(100vh / var(--s2-zoom) - 120px); overflow: auto; }
+  .st-section { border: 1px solid var(--s2-border); border-radius: var(--s2-radius-sm, 6px); padding: 10px 12px; margin-bottom: 12px; background: var(--s2-bg); }
+  .st-section h2 { font-size: var(--font-text-md-size, 14px); margin: 0 0 2px; }
+  .st-section > .help { color: var(--s2-text-2); font-size: var(--s2-fs-xs); margin-bottom: 8px; }
+  .st-note { padding: 6px 9px; border-radius: var(--s2-radius-sm, 6px); background: var(--s2-info-bg); color: var(--s2-text-2); font-size: var(--s2-fs-xs); margin-bottom: 8px; }
+  .st-row { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 4px 14px; padding: 7px 0; border-top: 1px solid var(--s2-border); align-items: start; }
+  .st-row:first-of-type { border-top: 0; }
+  .st-row > .lbl { font-weight: var(--font-weight-semibold, 600); font-size: var(--s2-fs-sm, 13px); padding-top: 3px; }
+  .st-row .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .st-row .ctl input[type="number"] { width: 110px; }
+  .st-row .ctl input[type="text"] { width: 260px; }
+  .st-row .sub { grid-column: 2; color: var(--s2-text-2); font-size: var(--s2-fs-xs); line-height: 1.45; }
+  .st-row .sub .env { color: var(--s2-warn); font-weight: var(--font-weight-semibold, 600); }
+  .st-row.dirty > .lbl { color: var(--s2-info); }
+  .st-chips { display: inline-flex; gap: 4px 10px; flex-wrap: wrap; }
+  .st-chips label { display: inline-flex; gap: 4px; align-items: center; font-size: var(--s2-fs-xs); }
+  .st-unit { color: var(--s2-text-2); font-size: var(--s2-fs-xs); }
+  .st-foot { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; padding: 8px 0; background: var(--s2-bg); border-top: 1px solid var(--s2-border); }
+</style>
+</head>
+<body>
+<div id="root"><div class="s2-empty"><span class="s2-spinner"></span> Reading your settings…</div></div>
+<script type="module">
+const { h } = S2;
+const root = document.getElementById("root");
+
+const state = { data: null, error: null, edits: {}, busy: false, saveError: null };
+
+const byKey = () => Object.fromEntries((state.data?.settings ?? []).map((s) => [s.key, s]));
+const current = (s) => (s.key in state.edits ? state.edits[s.key] : s.value);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function edit(s, value) {
+  if (same(value, s.value)) delete state.edits[s.key]; else state.edits[s.key] = value;
+  state.saveError = null;
+  render();
+}
+
+function control(s) {
+  const locked = Boolean(s.env_set) || state.busy;
+  const id = `st-${s.key.replace(/\W/g, "-")}`;
+  const v = current(s);
+  if (s.kind === "bool") {
+    return h("input", { type: "checkbox", id, checked: Boolean(v), disabled: locked, onchange: (e) => edit(s, e.target.checked) });
+  }
+  if (s.kind === "int") {
+    return [h("input", { class: "s2-input", type: "number", id, value: v ?? "", min: s.min ?? undefined, max: s.max ?? undefined, step: "1",
+      disabled: locked || v == null,
+      onchange: (e) => {
+        if (e.target.value === "") { edit(s, s.value); return; }
+        let n = Math.round(Number(e.target.value));
+        if (!Number.isFinite(n)) return;
+        if (s.min != null) n = Math.max(s.min, n);
+        if (s.max != null) n = Math.min(s.max, n);
+        e.target.value = String(n);
+        edit(s, n);
+      } }),
+      s.unit ? h("span", { class: "st-unit" }, s.unit) : null,
+      s.zero && v === 0 ? h("span", { class: "s2-badge plain" }, s.zero) : null];
+  }
+  if (s.kind === "choice") {
+    const known = s.choices.some((c) => same(c.value, v));
+    return h("select", { class: "s2-input", id, disabled: locked,
+      onchange: (e) => { const c = s.choices[Number(e.target.value)]; if (c) edit(s, c.value); } },
+      known ? null : h("option", { value: "", selected: true }, String(v)),
+      s.choices.map((c, i) => h("option", { value: String(i), selected: same(c.value, v) }, c.label)));
+  }
+  if (s.kind === "multi") {
+    const set = new Set(v ?? []);
+    return h("span", { class: "st-chips", role: "group", "aria-label": s.label, id },
+      s.choices.map((c) => h("label", {}, h("input", { type: "checkbox", checked: set.has(c.value), disabled: locked,
+        onchange: (e) => {
+          const next = new Set(current(s) ?? []);
+          e.target.checked ? next.add(c.value) : next.delete(c.value);
+          edit(s, s.choices.map((x) => x.value).filter((x) => next.has(x)));
+        } }), c.label)));
+  }
+  return h("input", { class: "s2-input", type: "text", id, value: v ?? "", maxlength: s.max_len ?? 256, disabled: locked,
+    placeholder: s.key === "sql.default_database" ? "(first user database)" : "",
+    onchange: (e) => edit(s, e.target.value.trim()) });
+}
+
+function defaultText(s) {
+  if (s.kind === "bool") return s.default ? "on" : "off";
+  if (s.kind === "choice") return s.choices.find((c) => same(c.value, s.default))?.label ?? String(s.default);
+  if (s.kind === "multi") return s.default.length ? s.default.join(", ") : "none";
+  if (s.kind === "int") return s.default === 0 && s.zero ? s.zero : `${s.default}${s.unit ? ` ${s.unit}` : ""}`;
+  return s.default === "" ? "empty" : String(s.default);
+}
+
+function row(s) {
+  const id = `st-${s.key.replace(/\W/g, "-")}`;
+  const multi = s.kind === "multi";
+  const dirty = s.key in state.edits;
+  const mark = dirty ? h("span", { class: "mark", "aria-hidden": "true", title: "Changed, not saved yet" }, " •") : null;
+  return h("div", { class: `st-row${dirty ? " dirty" : ""}`, "data-key": s.key },
+    multi ? h("span", { class: "lbl" }, s.label, mark) : h("span", { class: "lbl" }, h("label", { for: id }, s.label), mark),
+    h("div", { class: "ctl" }, control(s)),
+    h("div", { class: "sub" }, s.help, ` Default: ${defaultText(s)}; ${s.applies_text}.`,
+      s.env_set ? [" ", h("span", { class: "env" }, `Set by environment variable ${s.env_set}`), " (change it where the server is started)."] : null));
+}
+
+function render() {
+  const d = state.data;
+  if (!d) {
+    root.replaceChildren(state.error ? S2.errorBox(state.error) : h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading your settings…"));
+    return;
+  }
+  const n = Object.keys(state.edits).length;
+  const sections = d.sections.map((sec) => {
+    const items = d.settings.filter((s) => s.section === sec.key);
+    if (!items.length) return null;
+    return h("section", { class: "st-section", "aria-labelledby": `sec-${sec.key}` },
+      h("h2", { id: `sec-${sec.key}` }, sec.title),
+      h("div", { class: "help" }, sec.help),
+      d.notes?.[sec.key] ? h("div", { class: "st-note" }, d.notes[sec.key]) : null,
+      items.map(row));
+  });
+  root.replaceChildren(h("div", { class: "st-wrap" },
+    h("div", { class: "s2-header" },
+      h("div", {}, h("h1", { class: "s2-title" }, "Settings"),
+        h("div", { class: "s2-subtitle" }, "Your Studio preferences, kept on this machine (nothing changes on the cluster). The cluster's own engine variables are in Config.")),
+      h("span", { class: "s2-spacer" }),
+      S2.openInBrowserButton("studio_settings", () => ({})),
+      S2.fullscreenButton()),
+    h("div", { class: "st-scroll" }, sections,
+      h("div", { class: "st-foot" },
+        h("button", { class: "s2-btn primary", disabled: !n || state.busy, onclick: save },
+          state.busy ? h("span", { class: "s2-spinner" }) : null, n ? `Save (${n} change${n === 1 ? "" : "s"})` : "Save"),
+        h("button", { class: "s2-btn", disabled: !n || state.busy, onclick: () => { state.edits = {}; state.saveError = null; render(); } }, "Discard changes"),
+        h("span", { class: "s2-spacer" }),
+        h("button", { class: "s2-btn ghost", disabled: state.busy, onclick: resetAll,
+          title: "Every setting back to its default (settings set by environment variables stay as they are)" }, "Reset to defaults"),
+        state.saveError ? h("span", { class: "s2-error", role: "alert" }, state.saveError) : null))));
+}
+
+// The shell applies some settings itself (theme): tell it after a save.
+function tellShell() {
+  const theme = byKey()["general.theme"]?.value;
+  window.parent.postMessage({ type: "s2-settings-changed", prefs: { theme } }, "*");
+}
+
+async function save() {
+  state.busy = true; render();
+  try {
+    const d = await S2.callTool("settings_save", { changes: state.edits });
+    state.data = d; state.edits = {};
+    S2.toast(`Settings saved${d.applied?.length ? ` (${d.applied.join(", ")})` : ""}`, "ok");
+    tellShell();
+  } catch (e) {
+    state.saveError = String(e.message ?? e).replace(/^Error executing tool [\w-]+:\s*/, "");
+  } finally { state.busy = false; render(); }
+}
+
+async function resetAll() {
+  if (!(await S2.confirmDanger({ title: "Reset every setting?", detail: "All your settings go back to their defaults (those set by environment variables stay).", confirmLabel: "Reset" }))) return;
+  state.busy = true; render();
+  try {
+    state.data = await S2.callTool("settings_reset", {});
+    state.edits = {};
+    S2.toast("Settings reset to their defaults", "ok");
+    tellShell();
+  } catch (e) {
+    state.saveError = String(e.message ?? e);
+  } finally { state.busy = false; render(); }
+}
+
+async function load() {
+  try { state.data = await S2.callTool("settings_data", {}); state.error = null; }
+  catch (e) { state.error = e; }
+  render();
+}
+
+let started = false;
+S2.onDisplayModeChange = () => render();
+await S2.connect({
+  name: "singlestore-settings",
+  onToolResult(result) {
+    if (started) return;
+    started = true;
+    try { state.data = S2.resultData(result); render(); } catch (e) { state.error = e; load(); }
+  },
+});
+</script>
+</body>
+</html>

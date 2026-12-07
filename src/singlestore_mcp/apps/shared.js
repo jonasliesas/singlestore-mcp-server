@@ -81,6 +81,13 @@ S2.callTool = async function (name, args = {}) {
   return S2.resultData(await S2.app.callServerTool({ name, arguments: args }));
 };
 
+// A theme ("light" / "dark") on this page, as the host's theme is applied (Settings → Theme overrides the host's).
+S2.applyTheme = function (theme) {
+  if (theme !== "light" && theme !== "dark") return;
+  X.applyDocumentTheme(theme);
+  document.documentElement.style.colorScheme = theme;
+};
+
 S2.hostCan = (capability) => Boolean(S2.app?.getHostCapabilities?.()?.[capability]);
 
 // ---- Display mode (inline / fullscreen) ----
