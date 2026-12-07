@@ -25,6 +25,7 @@ from ._core import APP_ONLY, apps, jsonable_rows, register_app, tool_result, wit
 
 URI = "ui://singlestore/cluster-monitor.html"
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
+WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 # Tags the monitor's own queries so the active-query list can leave them out.
 _MARKER = "/* s2-cluster-monitor */"
 _MAX_SAMPLE_GAP_S = 300
@@ -406,6 +407,77 @@ def cluster_monitor_data(include_internal: bool = False) -> CallToolResult:
     data["history"] = history()
     data["history_seconds"] = _HISTORY_SECONDS
     return tool_result(_summary(data), data)
+
+
+# ---------------------------------------------------------------------------
+# Kill running queries the user picked (and confirmed) in the Queries tab.
+# KILL QUERY <id> <node_id> stops the statement on that aggregator (any aggregator can send it; the client gets an
+# error and its transaction rolls back). A connection id is reused once its connection closes, and a connection runs
+# many statements, so each query is checked right before its KILL: the same node and id must still run the very
+# statement the user saw, else it is left alone.
+# ---------------------------------------------------------------------------
+
+_KILL_MAX = 100
+
+
+def _execute(sql: str) -> None:
+    db.execute(f"{_MARKER} {sql}", fetch=False)
+
+
+def _same_statement(a: str | None, b: str | None) -> bool:
+    return a is not None and b is not None and a.strip() == b.strip()
+
+
+def kill_one(node_id: int, conn_id: int, sql: str | None) -> dict[str, Any]:
+    """Kill the statement ``sql`` on connection ``conn_id`` of aggregator ``node_id`` if it still runs it.
+
+    Status: killed, finished (no longer running), changed (the connection runs another statement now: not killed),
+    refused (the Studio's own or internal work, or no statement) or error."""
+    out: dict[str, Any] = {"node_id": int(node_id), "id": int(conn_id)}
+    if not sql or not sql.strip():
+        return {**out, "status": "refused", "message": "No statement to compare with: not killed"}
+    if history_store.is_studio_query(sql):
+        return {**out, "status": "refused", "message": "The Studio's own statement: not killed"}
+    try:
+        rows = _query("SELECT USER, COMMAND, INFO FROM information_schema.MV_PROCESSLIST WHERE NODE_ID = %s AND ID = %s",
+                      (int(node_id), int(conn_id)))
+        row = rows[0] if rows else None
+        if row is None or row.get("COMMAND") == "Sleep" or not row.get("INFO"):
+            return {**out, "status": "finished", "message": "Already finished"}
+        if not _same_statement(row["INFO"], sql):
+            return {**out, "status": "changed", "message": "The connection runs another statement now: not killed"}
+        if row.get("USER") == "distributed" or history_store.is_studio_query(row["INFO"]):
+            return {**out, "status": "refused", "message": "Internal or Studio work: not killed"}
+        _execute(f"KILL QUERY {int(conn_id)} {int(node_id)}")
+        return {**out, "status": "killed", "message": "Killed"}
+    except Exception as exc:  # noqa: BLE001 - reported per query
+        msg = str(exc)[:300]
+        if "Unknown thread id" in msg or "1094" in msg:  # finished between the check and the KILL
+            return {**out, "status": "finished", "message": "Already finished"}
+        return {**out, "status": "error", "message": msg}
+
+
+def kill_queries(queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """kill_one for each {node_id, id, sql}, concurrently (each its own check + KILL round trips)."""
+    if len(queries) > _KILL_MAX:
+        raise ValueError(f"Kill at most {_KILL_MAX} queries at a time.")
+    calls = [(lambda q=q: kill_one(int(q["node_id"]), int(q["id"]), q.get("sql"))) for q in queries]
+    return db.parallel(*calls) if calls else []
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=WRITES)
+def cluster_monitor_kill(queries: list[dict[str, Any]]) -> CallToolResult:
+    """Kill running queries the user selected and confirmed in the Cluster Monitor's Queries tab.
+
+    ``queries``: [{node_id, id, sql}] as listed (``sql`` the full statement text). Each is killed with KILL QUERY only
+    if that node's connection still runs that same statement; the Studio's own statements are never killed.
+    Returns per query: status killed / finished / changed / refused / error and a message."""
+    results = kill_queries(queries)
+    counts: dict[str, int] = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    text = ", ".join(f"{n} {s}" for s, n in counts.items()) or "nothing to kill"
+    return tool_result(f"Kill: {text}", {"results": results, "counts": counts})
 
 
 # ---------------------------------------------------------------------------
