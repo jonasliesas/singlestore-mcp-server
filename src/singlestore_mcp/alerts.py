@@ -722,9 +722,12 @@ def _loop() -> None:
 
 
 def start() -> bool:
-    """Start the background checker (once per process). SINGLESTORE_MCP_ALERTS=0 turns it off."""
+    """Start the background checker (once per process). Settings → Monitoring → Alert checks off (or
+    SINGLESTORE_MCP_ALERTS=0, which wins) turns it off."""
     global _thread
-    if os.environ.get("SINGLESTORE_MCP_ALERTS", "1").strip().lower() in ("0", "false", "no", "off"):
+    from . import settings_store
+
+    if not settings_store.get("monitoring.alerts_enabled"):
         return False
     with _lock:
         if _thread and _thread.is_alive():

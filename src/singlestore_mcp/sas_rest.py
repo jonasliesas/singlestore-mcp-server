@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import re
 import socket
 import ssl
@@ -50,10 +49,11 @@ RESTARTED = ("The SAS session had ended (connection loss or Viya's idle timeout)
 
 def job_timeout() -> float | None:
     """Seconds a single SAS job / CAS action may run before it's cancelled (None: no limit)."""
-    raw = os.environ.get("SINGLESTORE_MCP_SAS_TIMEOUT_MIN", "").strip()
+    from . import settings_store  # Settings → SAS → SAS job timeout (SINGLESTORE_MCP_SAS_TIMEOUT_MIN wins)
+
     try:
-        minutes = float(raw) if raw else DEFAULT_TIMEOUT_MIN
-    except ValueError:
+        minutes = float(settings_store.get("sas.job_timeout_min"))
+    except Exception:  # noqa: BLE001 - a broken settings file never stops a job
         minutes = DEFAULT_TIMEOUT_MIN
     return None if minutes <= 0 else minutes * 60
 

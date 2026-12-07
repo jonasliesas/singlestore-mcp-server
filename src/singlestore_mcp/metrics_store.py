@@ -63,11 +63,21 @@ def _env_int(name: str, default: int, lo: int, hi: int) -> int:
         return default
 
 
+def _setting(key: str, env: str, default: int, lo: int, hi: int) -> int:
+    try:
+        from . import settings_store
+
+        return max(lo, min(hi, int(settings_store.get(key))))
+    except Exception:  # noqa: BLE001 - a broken settings file: the environment / default
+        return _env_int(env, default, lo, hi)
+
+
 def settings() -> dict[str, Any]:
     return {
         "enabled": os.environ.get("SINGLESTORE_MCP_METRICS", "1").strip().lower() not in _OFF,
-        "interval_s": _env_int("SINGLESTORE_MCP_METRICS_INTERVAL", 60, 15, 300),
-        "retention_days": _env_int("SINGLESTORE_MCP_METRICS_RETENTION_DAYS", 7, 1, 400),
+        # Settings → Monitoring (the environment variables win; the collector sets them for the server version).
+        "interval_s": _setting("monitoring.metrics_interval_s", "SINGLESTORE_MCP_METRICS_INTERVAL", 60, 15, 300),
+        "retention_days": _setting("monitoring.metrics_retention_days", "SINGLESTORE_MCP_METRICS_RETENTION_DAYS", 7, 1, 400),
         "raw_days": _env_int("SINGLESTORE_MCP_METRICS_RAW_DAYS", 1, 1, 90),
         "delay_s": _env_int("SINGLESTORE_MCP_METRICS_DELAY", 20, 0, 3600),
     }

@@ -127,10 +127,9 @@ def _mcp_config(workdir: Path) -> Path:
 
 def _profile(name: str | None) -> tuple[str | None, str | None]:
     if name == "balanced" or name not in PROFILES:
-        return (
-            os.environ.get("SINGLESTORE_MCP_ASSISTANT_MODEL", "sonnet"),
-            os.environ.get("SINGLESTORE_MCP_ASSISTANT_EFFORT", "medium"),
-        )
+        from . import settings_store  # Settings → Assistant (the SINGLESTORE_MCP_ASSISTANT_* variables win)
+
+        return settings_store.get("assistant.model"), settings_store.get("assistant.effort")
     return PROFILES[name]
 
 
@@ -558,7 +557,9 @@ def _attach(claude: str, job: _Job) -> _Worker:
 
 
 def _call_claude(claude: str, job: _Job, prompt: str) -> tuple[str, bool]:
-    timeout = float(os.environ.get("SINGLESTORE_MCP_ASSISTANT_TIMEOUT", "300"))
+    from . import settings_store
+
+    timeout = float(settings_store.get("assistant.timeout_s"))
     worker = _attach(claude, job)
     try:
         worker.send(prompt)

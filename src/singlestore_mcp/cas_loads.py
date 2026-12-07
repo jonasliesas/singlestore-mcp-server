@@ -25,7 +25,6 @@ views offer to load them again.
 
 from __future__ import annotations
 
-import os
 import re
 import threading
 import time
@@ -37,9 +36,11 @@ _COLUMN = re.compile(r"^[^\x00-\x1f]{1,256}$")
 
 
 def confirm_bytes() -> int:
+    from . import settings_store  # Settings → SAS (SINGLESTORE_MCP_CAS_LOAD_CONFIRM_MB wins)
+
     try:
-        mb = float(os.environ.get("SINGLESTORE_MCP_CAS_LOAD_CONFIRM_MB") or CONFIRM_MB_DEFAULT)
-    except ValueError:
+        mb = float(settings_store.get("sas.cas_load_confirm_mb"))
+    except Exception:  # noqa: BLE001
         mb = CONFIRM_MB_DEFAULT
     return int(max(0.0, mb) * 1_000_000)
 
