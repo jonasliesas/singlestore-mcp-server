@@ -55,6 +55,10 @@ def _env_bool(raw: str) -> bool:
 
 SECTIONS = {
     "general": ("General", "How the Studio looks."),
+    "names": ("Names on screen", "Which identifying names every view shows in clear text: user names and e-mail addresses, "
+                                 "hosts and IP addresses, connection names, SAS Viya addresses. Presenter mode (the Present "
+                                 "button in the Workspace) puts neutral stand-ins in place of the hidden ones (user1, host-1, "
+                                 "Connection A); query results and the SQL you type are never changed."),
     "sql": ("SQL Editor", "Running SingleStore SQL in the SQL Editor."),
     "sas": ("SAS", "SAS runs from the SQL Editor (PROC SQL, FedSQL, CAS) and loads into CAS."),
     "security": ("Security", "How the Security view opens, and whether it may run changes at all."),
@@ -62,6 +66,10 @@ SECTIONS = {
     "assistant": ("Assistant", "Studio's Claude: the Chat view and Ask Claude in the SQL Editor, Notebook, Query History "
                               "and Workload - one account and model for all of them, and the Chat's limits."),
 }
+
+NAME_MODES = ("presenter", "always", "never")
+_NAME_MODE_LABELS = ("Hidden in presenter mode", "Always hidden", "Always shown")
+NAME_KINDS = ("user", "host", "connection", "viya")
 
 SECURITY_FLAGS = ("all", "super", "grant_option", "any_host", "no_pw_expiry", "locked", "unused", "require_ssl")
 _FLAG_LABELS = ("ALL on *.*", "SUPER", "grant option", "host %", "no expiry", "locked", "unused", "TLS required")
@@ -71,6 +79,16 @@ SPECS: tuple[Spec, ...] = (
     Spec("general.theme", "general", "Theme",
          "Follow the host (Claude or your browser), or always light / dark. Views pick it up when they next open.",
          "choice", "host", choices=("host", "light", "dark"), labels=("Follow host", "Light", "Dark"), applies="view_open"),
+    # ---------------------------------------------------------------- names on screen
+    *(Spec(f"names.{kind}", "names", label, help_,
+           "choice", "presenter", choices=NAME_MODES, labels=_NAME_MODE_LABELS, applies="now")
+      for kind, label, help_ in (
+          ("user", "User names", "SingleStore and SAS user names and e-mail addresses (Security, Cluster Monitor, Query History, …)."),
+          ("host", "Hosts", "Host names and IP addresses of the cluster, SAS Viya and other servers."),
+          ("connection", "Connection names", "The names of your saved connections."),
+          ("viya", "SAS Viya addresses", "The SAS Viya server addresses."))),
+    Spec("names.presenter_zoom", "names", "Bigger text in presenter mode",
+         "Presenter mode also makes the text 20 % bigger (for projectors).", "bool", True, applies="now"),
     # ---------------------------------------------------------------- SQL Editor
     Spec("sql.statement_timeout_min", "sql", "Statement timeout",
          "A SQL Editor statement still running after this long is stopped (KILL QUERY on its own connection; the rows "
@@ -397,6 +415,13 @@ def statement_timeout_s() -> float | None:
     """Seconds a SQL Editor statement may run (None: no limit)."""
     minutes = get("sql.statement_timeout_min")
     return None if minutes <= 0 else minutes * 60.0
+
+
+def names_prefs() -> dict[str, Any]:
+    """Names on screen: per kind (user, host, connection, viya) "presenter" | "always" | "never", and presenter_zoom."""
+    out: dict[str, Any] = {k: get(f"names.{k}") for k in NAME_KINDS}
+    out["presenter_zoom"] = bool(get("names.presenter_zoom"))
+    return out
 
 
 def cluster_refresh_s() -> int:

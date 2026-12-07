@@ -255,9 +255,9 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--s2-r
 /* The outermost Studio page zooms (the Workspace, or a view opened on its own); views inside the Workspace
    get the zoom through their frame. CSS zoom also scales vh, so full-height layouts use calc(100vh / var(--s2-zoom)). */
 :root { --s2-zoom: 1; }
-html[data-presenter]:not([data-embedded]) { --s2-zoom: 1.2; }
-html[data-presenter]:not([data-embedded]) body { zoom: var(--s2-zoom); }
-html[data-presenter] .s2-masked-field:not(:focus) { color: transparent !important; text-shadow: 0 0 6px var(--s2-text); }
+html[data-presenter]:not([data-embedded]):not([data-presenter-nozoom]) { --s2-zoom: 1.2; }
+html[data-presenter]:not([data-embedded]):not([data-presenter-nozoom]) body { zoom: var(--s2-zoom); }
+html[data-s2-masking] .s2-masked-field:not(:focus) { color: transparent !important; text-shadow: 0 0 6px var(--s2-text); }
 html[data-presenter-loading] body { visibility: hidden; }
 
 /* S2.menuButton: a short list of actions under a "Change ▾" button. */

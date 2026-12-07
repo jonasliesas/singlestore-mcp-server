@@ -248,3 +248,16 @@ def test_settings_tools(home, monkeypatch) -> None:
     assert vals["sql.statement_timeout_min"] == 60 and vals[app.ALERTS_INTERVAL] == alerts.DEFAULT_SETTINGS["interval_s"]
     text = app.studio_settings().content[0].text
     assert "Statement timeout: 60 min" in text
+
+
+def test_names_on_screen(home) -> None:
+    assert settings_store.names_prefs() == {"user": "presenter", "host": "presenter", "connection": "presenter",
+                                            "viya": "presenter", "presenter_zoom": True}
+    settings_store.set_many({"names.user": "never", "names.host": "always", "names.presenter_zoom": False})
+    p = settings_store.names_prefs()
+    assert p["user"] == "never" and p["host"] == "always" and p["connection"] == "presenter" and p["presenter_zoom"] is False
+    with pytest.raises(ValueError):
+        settings_store.set_many({"names.user": "sometimes"})
+    from singlestore_mcp.apps.presenter import presenter_labels
+    r = presenter_labels(config_only=True).structured_content
+    assert r["labels"] == [] and r["names"]["user"] == "never"

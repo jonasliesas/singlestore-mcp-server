@@ -55,6 +55,7 @@ S2.connect = async function ({ name, onToolInput, onToolResult, onToolCancelled,
   if (S2.embedded()) document.documentElement.dataset.embedded = "";
   if (activeConn.listeners.size) S2.activeConnections();
   applyContext(app.getHostContext());
+  S2.loadNameSettings();
   return app;
 };
 
@@ -141,6 +142,7 @@ window.addEventListener("message", (ev) => {
   else if (msg?.type === "s2-sas-connection-changed") window.dispatchEvent(new CustomEvent("s2:sas-connection-changed", { detail: msg }));
   else if (msg?.type === "s2-files-changed") window.dispatchEvent(new CustomEvent("s2:files-changed", { detail: msg.change }));
   else if (msg?.type === "s2-presenter") S2.presenter.set(Boolean(msg.on));
+  else if (msg?.type === "s2-names") S2.presenter.configure(msg.names);
   // The cluster / SAS Viya answer again after a network break (the Workspace's connection-health line).
   else if (msg?.type === "s2-reconnected") window.dispatchEvent(new CustomEvent("s2:reconnected", { detail: msg }));
 });
@@ -779,8 +781,13 @@ S2.modal = function (panel, { label, onClose, focus } = {}) {
 // value gets the same label in every view. Only the text on screen changes (text, tooltips, labels); the views' data
 // and what they send stay real. Not masked: editors (the SQL and code you type) and query results, where only a cell
 // that is exactly one of the known values is replaced. Form fields holding such a value are blurred until focused.
-const pres = { on: false, map: new Map(), re: null, pending: new Map(), timer: null, observer: null, ready: null,
+// Settings → Names on screen decides per kind (user / host / connection / viya): "presenter" (hidden in presenter mode),
+// "always" (hidden also without it) or "never" (always shown in clear text). ``on`` = masking runs (some kind is
+// hidden now); ``presenter`` = the Workspace's switch.
+const pres = { on: false, presenter: false, hide: { user: "presenter", host: "presenter", connection: "presenter", viya: "presenter" },
+  zoom: true, map: new Map(), re: null, pending: new Map(), timer: null, observer: null, ready: null,
   texts: new Map(), attrs: new Map(), fields: new Set() };
+const hidden = (kind) => (pres.hide[kind] ?? "presenter") === "always" || (pres.presenter && (pres.hide[kind] ?? "presenter") !== "never");
 const MASK_ATTRS = ["title", "aria-label", "placeholder", "alt"];
 const NO_MASK = "script, style, textarea, .cm-editor, [data-s2-nomask]";
 const RX_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
@@ -794,7 +801,8 @@ const IS_LABEL = /^(host|viya)-\d+$|^user\d+$/i;
 const escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function presLabel(value, kind) {
   const k = pres.map.get(value.toLowerCase());
-  if (k) return k.label;
+  if (k) return hidden(k.kind) ? k.label : value;
+  if (!hidden(kind)) return value;
   pres.pending.set(value.toLowerCase(), { value, kind });
   clearTimeout(pres.timer);
   pres.timer = setTimeout(fetchLabels, 40);
@@ -804,14 +812,19 @@ function maskString(s, exact) {
   if (!s || !/[A-Za-z0-9]/.test(s)) return s;
   if (exact) {
     const k = pres.map.get(s.trim().toLowerCase());
-    return k ? s.replace(s.trim(), k.label) : s;
+    return k && hidden(k.kind) ? s.replace(s.trim(), k.label) : s;
   }
-  let out = pres.re ? s.replace(pres.re, (m) => pres.map.get(m.toLowerCase())?.label ?? m) : s;
+  let out = pres.re ? s.replace(pres.re, (m) => { const k = pres.map.get(m.toLowerCase()); return k && hidden(k.kind) ? k.label : m; }) : s;
   out = out.replace(RX_EMAIL, (m) => presLabel(m, "user"));
   out = out.replace(RX_IP, (m) => (LOCAL_IP.test(m) ? m : presLabel(m, "host")));
   out = out.replace(RX_FQDN, (m) => (PUBLIC_HOSTS.test(m) ? m : presLabel(m, "host")));
   out = out.replace(RX_HOSTPORT, (m) => (IS_LABEL.test(m) || /^localhost$/i.test(m) || !/[.-]/.test(m) || !/[a-z]/i.test(m.replace(/^\d{4}-\d\d-\d\dT/i, "")) ? m : presLabel(m, "host")));
   return out;
+}
+function setHide(names) {
+  if (!names) return;
+  for (const k of Object.keys(pres.hide)) if (names[k]) pres.hide[k] = names[k];
+  if ("presenter_zoom" in names) pres.zoom = Boolean(names.presenter_zoom);
 }
 function setLabels(items) {
   for (const x of items ?? []) pres.map.set(String(x.value).toLowerCase(), x);
@@ -822,7 +835,7 @@ function setLabels(items) {
 async function fetchLabels() {
   const values = [...pres.pending.values()];
   pres.pending.clear();
-  try { setLabels((await S2.callTool("presenter_labels", values.length ? { values } : {})).labels); }
+  try { const r = await S2.callTool("presenter_labels", values.length ? { values } : {}); setHide(r.names); setLabels(r.labels); }
   catch { return; }
   if (pres.on) remaskAll();
 }
@@ -895,41 +908,64 @@ function onPresMutations(records) {
     else for (const n of r.addedNodes) maskTree(n);
   }
 }
+const anyHidden = () => Object.keys(pres.hide).some(hidden);
+function startMasking() {
+  const root = document.documentElement;
+  pres.on = true;
+  root.dataset.s2Masking = "";
+  // Nothing identifying shows before the labels are in (one local call): the page is hidden until then.
+  root.dataset.presenterLoading = "";
+  const show = () => { delete root.dataset.presenterLoading; };
+  const failsafe = setTimeout(show, 3000);
+  pres.observer = new MutationObserver(onPresMutations);
+  pres.observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: MASK_ATTRS });
+  document.addEventListener("input", onPresInput, true);
+  if (document.body) maskTree(document.body);  // e-mails, IPs and host names at once
+  pres.ready = (async () => {
+    try { const r = await S2.callTool("presenter_labels", {}); setHide(r.names); setLabels(r.labels); } catch { /* e-mails, IPs and host names only */ }
+    applyNames();
+    if (pres.on) remaskAll();
+    clearTimeout(failsafe); show();
+  })();
+}
+function stopMasking() {
+  const root = document.documentElement;
+  pres.on = false;
+  delete root.dataset.s2Masking;
+  delete root.dataset.presenterLoading;
+  pres.observer?.disconnect(); pres.observer = null;
+  document.removeEventListener("input", onPresInput, true);
+  unmaskAll();
+  pres.ready = null;
+}
+// Masking follows the presenter switch and Settings → Names on screen; bigger text only in presenter mode.
+function applyNames() {
+  const root = document.documentElement;
+  if (pres.presenter) root.dataset.presenter = ""; else delete root.dataset.presenter;
+  if (pres.presenter && !pres.zoom) root.dataset.presenterNozoom = ""; else delete root.dataset.presenterNozoom;
+  const want = anyHidden();
+  if (want && !pres.on) startMasking();
+  else if (!want && pres.on) stopMasking();
+  else if (pres.on) { unmaskAll(); if (document.body) maskTree(document.body); }
+}
 S2.presenter = {
   get on() { return pres.on; },
-  // What the screen shows for this text (the text itself when presenter mode is off).
+  // What the screen shows for this text (the text itself when nothing is hidden).
   mask: (text) => (pres.on ? maskString(String(text ?? ""), false) : text),
   // Resolves once the labels are in and the page is masked.
   ready: () => pres.ready ?? Promise.resolve(),
   set(on) {
     on = Boolean(on);
-    if (on === pres.on) return;
-    pres.on = on;
-    const root = document.documentElement;
-    if (!on) {
-      delete root.dataset.presenter;
-      delete root.dataset.presenterLoading;
-      pres.observer?.disconnect(); pres.observer = null;
-      document.removeEventListener("input", onPresInput, true);
-      unmaskAll();
-      pres.ready = null;
-      return;
-    }
-    root.dataset.presenter = "";
-    // Nothing identifying shows before the labels are in (one local call): the page is hidden until then.
-    root.dataset.presenterLoading = "";
-    const show = () => { delete root.dataset.presenterLoading; };
-    const failsafe = setTimeout(show, 3000);
-    pres.observer = new MutationObserver(onPresMutations);
-    pres.observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: MASK_ATTRS });
-    document.addEventListener("input", onPresInput, true);
-    if (document.body) maskTree(document.body);  // e-mails, IPs and host names at once
-    pres.ready = (async () => {
-      try { setLabels((await S2.callTool("presenter_labels", {})).labels); } catch { /* e-mails, IPs and host names only */ }
-      if (pres.on) remaskAll();
-      clearTimeout(failsafe); show();
-    })();
+    if (on === pres.presenter) return;
+    pres.presenter = on;
+    applyNames();
   },
+  // Settings → Names on screen ({user, host, connection, viya: presenter | always | never, presenter_zoom}).
+  configure(names) { setHide(names); applyNames(); },
+};
+// Names "always hidden" apply without presenter mode too: read the choice once the view is connected.
+S2.loadNameSettings = async function () {
+  try { const r = await S2.callTool("presenter_labels", { config_only: true }); S2.presenter.configure(r.names); } catch { /* defaults */ }
 };
 
 const SAS_SESSION = {

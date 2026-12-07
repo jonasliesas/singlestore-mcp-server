@@ -780,7 +780,12 @@ window.addEventListener("message", async (ev) => {
   if (msg?.type === "s2-connection-changed") { connectionChanged(msg.name); return; }
   if (msg?.type === "s2-chat-context-request") { sendChatContext(); return; }
   // The Settings view saved: settings the shell applies itself (theme).
-  if (msg?.type === "s2-settings-changed") { ws.prefs = { ...ws.prefs, ...(msg.prefs ?? {}) }; applyTheme(); return; }
+  if (msg?.type === "s2-settings-changed") {
+    ws.prefs = { ...ws.prefs, ...(msg.prefs ?? {}) }; applyTheme();
+    // Names on screen: the shell and every open view mask (or show) at once.
+    if (msg.names) { S2.presenter.configure(msg.names); for (const key of Object.keys(ws.frames)) deliver(key, { type: "s2-names", names: msg.names }); }
+    return;
+  }
   // Another active SAS Viya connection (Connections, or a quick switch in the Schema Explorer / SQL Editor): tell the other views.
   if (msg?.type === "s2-sas-connection-changed") { for (const key of Object.keys(ws.frames)) if (key !== view) deliver(key, { type: "s2-sas-connection-changed", name: msg.name }); return; }
   if (msg?.type === "s2-alerts-changed") { pollAlerts(); return; }

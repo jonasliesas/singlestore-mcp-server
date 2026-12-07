@@ -101,3 +101,26 @@ def test_sas_options_button_and_capture_default(ui, app_url, clean_settings) -> 
     finally:
         clean_settings.call("sql_editor_tab_close", {"tab_id": tab})
     errors.drain()  # SAS isn't reachable offline: the tree's SAS library list may fail, which isn't this test's subject
+
+
+def test_names_on_screen_always_and_never(ui, app_url, clean_settings) -> None:
+    """Settings → Names on screen: "Always hidden" masks user names with presenter mode off; "Always shown" keeps them
+    in clear text with presenter mode on (2026-12-07: user names were hidden in Security because presenter mode was on)."""
+    page, errors = ui
+    email = "someone.tester@example.org"
+    clean_settings.ok("settings_save", {"changes": {"names.user": "always"}})
+    page.goto(app_url("studio_settings", {}), wait_until="domcontentloaded")
+    f = app_frame(page, 30)
+    assert wait_js(f, "document.body.innerText.includes('Names on screen')", 20), text(f)[-600:]
+    assert f.get_by_label("User names", exact=True).evaluate("s => s.selectedOptions[0].textContent") == "Always hidden"
+    js = f"(async () => {{ await S2.presenter.ready(); const m = S2.presenter.mask('by {email}'); return m; }})()"
+    assert wait_js(f, f"S2.presenter.on && !S2.presenter.mask('by {email}').includes('{email}')", 10), f.evaluate(js)
+
+    # Always shown: presenter mode on, the e-mail stays; a host is still replaced.
+    f.get_by_label("User names", exact=True).select_option(label="Always shown")
+    f.get_by_role("button", name="Save (1 change)").click()
+    assert wait_js(f, "document.body.innerText.includes('Settings saved')", 10)
+    f.evaluate("S2.presenter.set(true)")
+    assert wait_js(f, f"S2.presenter.on && S2.presenter.mask('by {email}') === 'by {email}'", 10), f.evaluate(js)
+    assert wait_js(f, "!S2.presenter.mask('on db7.internal.example.com').includes('db7.internal')", 10)
+    assert clean_settings.ok("settings_data") and not errors.drain()

@@ -145,8 +145,12 @@ function render() {
 
 // The shell applies some settings itself (theme): tell it after a save.
 function tellShell() {
-  const theme = byKey()["general.theme"]?.value;
-  window.parent.postMessage({ type: "s2-settings-changed", prefs: { theme } }, "*");
+  const k = byKey();
+  const theme = k["general.theme"]?.value;
+  const names = Object.fromEntries(["user", "host", "connection", "viya"].map((x) => [x, k[`names.${x}`]?.value]));
+  names.presenter_zoom = k["names.presenter_zoom"]?.value;
+  window.parent.postMessage({ type: "s2-settings-changed", prefs: { theme }, names }, "*");
+  S2.presenter.configure(names);  // this view too
 }
 
 async function save() {
