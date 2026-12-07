@@ -2043,6 +2043,42 @@ object; a pool limit can't be set back to "none" (except `MAX_CONCURRENCY = 0`);
 a user's default pool can't be cleared, only set to another pool (e.g.
 `default_pool`).
 
+#### New users: how they sign in, and "same rights as" another user
+
+**+ New user** has an **Authentication** choice, as the SingleStore 9.0 docs give
+it ([CREATE USER](https://docs.singlestore.com/db/v9.0/reference/sql-reference/security-management-commands/create-user/),
+[JWT](https://docs.singlestore.com/db/v9.0/security/authentication/authenticate-via-jwt/),
+[PAM](https://docs.singlestore.com/db/v9.0/security/authentication/pam-authentication/),
+[Kerberos](https://docs.singlestore.com/db/v9.0/security/authentication/kerberos-authentication/configuring-singlestore-for-kerberos-authentication/),
+[SAML](https://docs.singlestore.com/db/v9.0/security/authentication/saml-authentication/creating-a-new-user/)):
+
+| Authentication | Statement | Needs |
+|---|---|---|
+| Password (default) | `CREATE USER 'u'@'%' IDENTIFIED BY '…'` | a password (masked, bound) |
+| JWT token | `CREATE USER 'jonas.lie-nielsen@sas.com'@'%' IDENTIFIED WITH authentication_jwt REQUIRE SSL` | the user name exactly as in the token (often the email; up to 320 characters); `REQUIRE SSL` is mandatory |
+| Kerberos (GSSAPI) | `… IDENTIFIED WITH authentication_gss AS 'user1@EXAMPLE.COM'` | the principal (a regular expression starts with `/`) |
+| PAM | `… IDENTIFIED WITH authentication_pam AS 'sshd'` | the PAM service on the nodes; TLS strongly recommended |
+| SAML 2.0 | `… IDENTIFIED WITH authentication_saml` | the `saml_*` settings in `memsql.cnf` |
+
+There's no LDAP plugin (only through a PAM service the nodes are set up for).
+The form shows what the cluster needs for the method and, read-only, whether it
+is set up: `jwks_endpoint`, `jwks_username_field`, `jwks_require_audience`, …
+for JWT, `gssapi_*` for Kerberos, `saml_*` for SAML ("JWT isn't set up on this
+cluster" when `jwks_endpoint` is empty). The app never changes engine
+variables. The Users table shows such users' type (JWT) instead of a password
+age, and they have no **Change password**.
+
+**Copy user…** (a user's buttons, or **Same rights as** in + New user) makes a
+new user with the same rights: `CREATE USER` with the chosen authentication and
+the source's default pool, `REQUIRE SSL` and failed-login lockout, then one
+`GRANT … [WITH GRANT OPTION]` per object it holds directly, `GRANT GROUP` for
+its groups (its roles come with them) and `GRANT USAGE ON RESOURCE POOL`. Every
+statement is in the preview; the password is never read or copied (the new
+user gets its own). Copying an admin asks for the typed name; privileges you
+don't hold yourself are warned about; it can go into a SQL script like any
+other change. Column access given through a view (9.0 has no column-level
+privileges) is `SELECT` on the view and is copied with the table grants.
+
 #### Passwords, locks, TLS and column grants
 
 Buttons in a user's **Account** block (and options in **+ New user**). Checked in
