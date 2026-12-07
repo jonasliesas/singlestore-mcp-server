@@ -101,6 +101,14 @@
   .cm-more { border: 0; background: none; padding: 0; margin-top: 2px; color: var(--s2-info); cursor: pointer; font-size: 11px; font-family: var(--s2-font); }
   .cm-q-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
   .cm-kill-res { margin-left: 6px; }
+  /* Queries tab filters (as in Query History) */
+  .cm-qf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 10px; }
+  .cm-qf-field { display: inline-flex; align-items: center; gap: 6px; font-size: var(--s2-fs-sm, 13px); }
+  .cm-qf-search { width: 220px; }
+  .cm-qf-seg { display: inline-flex; border: 1px solid var(--s2-border); border-radius: var(--s2-radius-sm); overflow: hidden; }
+  .cm-qf-seg button { border: 0; background: transparent; padding: 3px 9px; font-size: var(--s2-fs-xs); cursor: pointer; color: var(--s2-text-2); }
+  .cm-qf-seg button + button { border-left: 1px solid var(--s2-border); }
+  .cm-qf-seg button[aria-pressed="true"] { background: var(--s2-info-bg); color: var(--s2-info); font-weight: var(--font-weight-semibold, 600); }
   .cm-q td.ago, .cm-q td.ms { white-space: nowrap; }
   /* Disk / Bottomless / IO tabs */
   .cm-stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--s2-bg-3); margin-top: 8px; gap: 1px; }
@@ -166,6 +174,8 @@ const state = {
   // connection that moved on to another statement drops out), ``killed`` the latest kill results (qkey -> result).
   expandAll: false, closed: new Set(), full: new Set(),
   sel: new Map(), killed: new Map(), killing: false, copied: null,
+  // Queries tab filters, as in Query History ("" = all). minSeconds: running time (the plan cache's average for "Ran in the last …").
+  qf: { user: "", database: "", node: "", type: "", origin: "", minSeconds: 0, search: "" },
   // Data of the Disk / Bottomless / IO tabs (their own tools, only called while the tab is open).
   extra: { disk: { data: null, error: null, loading: false, at: 0 }, bottomless: { data: null, error: null, loading: false, at: 0 },
     io: { data: null, error: null, loading: false, at: 0 }, health: { data: null, error: null, loading: false, at: 0 },
@@ -461,6 +471,7 @@ function nodeCard(n, name, index) {
 
 function queriesTable(qs, names, done = []) {
   if (!qs.length && !done.length) {
+    if (qfActive() && state.data.queries.length) return h("div", { class: "s2-empty" }, "No running queries match the filters");
     return h("div", { class: "s2-empty" }, "No queries running right now",
       h("div", { class: "s2-small s2-faint" }, `${state.data.idle_connections} idle connection${state.data.idle_connections === 1 ? "" : "s"}`));
   }
@@ -551,7 +562,7 @@ async function copyRow(k, sql) {
 }
 
 function pickedQueries(d) {
-  return d.queries.filter((q) => canKill(q) && state.sel.has(qkey(q)));
+  return shownQueries(d).filter((q) => canKill(q) && state.sel.has(qkey(q)));  // only the rows the filters show
 }
 function copySelected(d, names) {
   const qs = pickedQueries(d);
@@ -1452,6 +1463,15 @@ function render() {
 }
 
 render = S2.holdWhilePressed(render);
+// The Queries tab's search box keeps its focus and caret across redraws (typing, auto-refresh).
+render = ((draw) => () => {
+  const a = document.activeElement;
+  const typing = a?.classList?.contains("cm-qf-search") ? [a.selectionStart, a.selectionEnd] : null;
+  draw();
+  if (!typing) return;
+  const box = root.querySelector(".cm-qf-search");
+  if (box) { box.focus({ preventScroll: true }); try { box.setSelectionRange(...typing); } catch {} }
+})(render);
 
 function tabs(d) {
   const recent = (d.recent ?? []).length;
@@ -1470,11 +1490,67 @@ function tabs(d) {
     recent ? h("span", { class: "s2-faint s2-small", style: { alignSelf: "center", marginLeft: "6px" }, title: "Statements in the aggregators' plan caches that ran recently (Queries tab)" }, `${recent} ran in the last ${recentSpan(d)}`) : null);
 }
 
+// ---- Queries tab filters (the same as Query History's: user, database, type, source, runtime, search; plus node)
+// Statement type: its first keyword (comments skipped), or the process list's command when there is no statement.
+const stmtType = (sql, command) => (/^\s*(?:(?:\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))\s*)*([A-Za-z]+)/.exec(sql ?? "")?.[1]?.toUpperCase() ?? (command || null));
+const qfActive = () => Object.entries(state.qf).some(([k, v]) => (k === "search" ? v.trim() !== "" : Boolean(v)));
+function qfMatch(x, { recent = false } = {}) {
+  const f = state.qf;
+  const q = f.search.trim().toLowerCase();
+  const secs = recent ? (x.avg_ms ?? 0) / 1000 : (x.seconds ?? 0);
+  return (!f.user || (!recent && x.user === f.user)) &&
+    (!f.database || (x.database ?? "") === f.database) &&
+    (!f.node || String(x.node_id) === f.node) &&
+    (!f.type || stmtType(x.sql, x.command) === f.type) &&
+    (!f.origin || (f.origin === "-" ? !x.origin : x.origin === f.origin)) &&
+    (!f.minSeconds || secs >= f.minSeconds) &&
+    (!q || (x.sql ?? "").toLowerCase().includes(q) || (!recent && `${x.user ?? ""} ${x.client ?? ""}`.toLowerCase().includes(q)));
+}
+const shownQueries = (d) => d.queries.filter((q) => qfMatch(q));
+const shownFinished = (d) => (d.finished ?? []).filter((q) => qfMatch(q));
+const shownRecent = (d) => (d.recent ?? []).filter((r) => qfMatch(r, { recent: true }));
+const QF_RUNTIMES = [[0, "Any"], [10, "≥ 10 s"], [60, "≥ 1 min"], [600, "≥ 10 min"]];
+
+function queryFilters(d, names) {
+  const f = state.qf;
+  // Choices from everything listed (running, finished, recent), so a pick doesn't empty its own list.
+  const all = [...d.queries, ...(d.finished ?? [])];
+  const every = [...all, ...(d.recent ?? [])];
+  const uniq = (fn, list) => [...new Set(list.map(fn).filter((v) => v != null && v !== ""))].sort((a, b) => String(a).localeCompare(String(b)));
+  const keep = (list, v) => (v && !list.includes(v) ? [...list, v] : list);  // the chosen value stays a choice when it's gone
+  const set = (k) => (v) => { state.qf[k] = v; render(); };
+  const sel = (label, k, options, title) => h("label", { class: "cm-qf-field", title: title ?? "" }, label,
+    h("select", { class: "s2-input", "aria-label": `Filter by ${label.toLowerCase()}`, onchange: (e) => set(k)(e.target.value) },
+      options.map(([v, text]) => h("option", { value: v, selected: v === f[k] }, text))));
+  const nodes = uniq((x) => String(x.node_id), every);
+  const origins = uniq((x) => x.origin, every);
+  return h("div", { class: "cm-qf", role: "group", "aria-label": "Filter the queries" },
+    sel("User", "user", [["", "All"], ...keep(uniq((x) => x.user, all), f.user).map((u) => [u, u])],
+      "The plan cache has no user: \"Ran in the last …\" is hidden while a user is picked"),
+    sel("Database", "database", [["", "All"], ...keep(uniq((x) => x.database, every), f.database).map((x) => [x, x])]),
+    sel("Node", "node", [["", "All"], ...keep(nodes, f.node).map((x) => [x, names[x] ?? x])]),
+    sel("Type", "type", [["", "All"], ...keep(uniq((x) => stmtType(x.sql, x.command), every), f.type).map((x) => [x, x])], "The statement's first keyword"),
+    sel("Source", "origin", [["", "All"], ...keep(origins, f.origin === "-" ? "" : f.origin).map((x) => [x, x]), ["-", "Other"]],
+      "Probable origin, guessed from the SQL (as in Query History): SAS CAS, SAS EP, SAS in-database, the Studio's Workload"),
+    h("span", { class: "cm-qf-field" }, "Time",
+      h("span", { class: "cm-qf-seg", role: "group", "aria-label": "Minimum time", title: "Running time; for \"Ran in the last …\" the average run" },
+        QF_RUNTIMES.map(([s, label]) => h("button", { "aria-pressed": String(f.minSeconds === s), onclick: () => set("minSeconds")(s) }, label)))),
+    h("input", { class: "s2-input cm-qf-search", type: "search", placeholder: "Search SQL, user or client…", value: f.search, "aria-label": "Search the queries",
+      oninput: (e) => { state.qf.search = e.target.value; clearTimeout(qfTimer); qfTimer = setTimeout(render, 200); } }),
+    qfActive() ? h("button", { class: "s2-btn ghost", onclick: () => { state.qf = { user: "", database: "", node: "", type: "", origin: "", minSeconds: 0, search: "" }; render(); } }, "Clear filters") : null);
+}
+let qfTimer = null;
+
 function queriesTab(d, names) {
+  const qs = shownQueries(d);
+  const fin = shownFinished(d);
+  const rec = state.qf.user ? [] : shownRecent(d);
+  const of = (n, total) => (n === total ? `${total}` : `${n} of ${total}`);
   return [
+    queryFilters(d, names),
     h("div", { class: "cm-section", style: { marginTop: 0 } },
-      h("h2", {}, `Running now (${d.queries.length})`),
-      (d.finished ?? []).length ? h("span", { class: "s2-faint s2-small", title: `Finished queries stay listed for ${FINISHED_KEEP_MS / 1000} s` }, `+ ${d.finished.length} finished`) : null,
+      h("h2", {}, `Running now (${of(qs.length, d.queries.length)})`),
+      fin.length ? h("span", { class: "s2-faint s2-small", title: `Finished queries stay listed for ${FINISHED_KEEP_MS / 1000} s` }, `+ ${fin.length} finished`) : null,
       h("span", { class: "s2-faint s2-small" }, `${d.idle_connections} idle connection${d.idle_connections === 1 ? "" : "s"} · refreshed every ${REFRESH_MS / 1000}s`),
       h("span", { class: "s2-spacer" }),
       ownToggle(d),
@@ -1483,17 +1559,18 @@ function queriesTab(d, names) {
         "Include internal leaf activity"),
       S2.tableActions({ name: "running-queries", what: "the queries running on SingleStore right now (Cluster Monitor)",
         get: () => ({ columns: ["Node", "Conn", "User", "Database", "Seconds", "State", "Query"],
-          rows: d.queries.map((q) => [names[q.node_id] ?? q.node, q.id, q.user, q.database, q.seconds, q.state || q.command, q.sql]) }) })),
+          rows: qs.map((q) => [names[q.node_id] ?? q.node, q.id, q.user, q.database, q.seconds, q.state || q.command, q.sql]) }) })),
     queryTools(d, names),
-    queriesTable(d.queries, names, d.finished ?? []),
+    queriesTable(qs, names, fin),
     h("div", { class: "cm-section" },
-      h("h2", {}, `Ran in the last ${recentSpan(d)} (${(d.recent ?? []).length})`),
+      h("h2", {}, `Ran in the last ${recentSpan(d)} (${state.qf.user ? (d.recent ?? []).length : of(rec.length, (d.recent ?? []).length)})`),
       h("span", { class: "s2-faint s2-small" }, `From the aggregators' plan caches: also the short statements that finish between two refreshes.${state.showOwn ? "" : " The Studio's own statements (its reads, the SSSTUDIO repository) are left out."}`),
       h("span", { class: "s2-spacer" }),
       S2.tableActions({ name: "recent-statements", what: `the statements SingleStore ran in the last ${recentSpan(d)} (plan cache, Cluster Monitor)`,
         get: () => ({ columns: ["Seconds ago", "Node", "Database", "Avg ms", "Runs", "Statement"],
-          rows: (d.recent ?? []).map((r) => [r.ago_s, names[r.node_id] ?? r.node, r.database, r.avg_ms, r.runs, r.sql]) }) })),
-    recentTable(d.recent ?? [], names),
+          rows: rec.map((r) => [r.ago_s, names[r.node_id] ?? r.node, r.database, r.avg_ms, r.runs, r.sql]) }) })),
+    state.qf.user ? h("div", { class: "s2-empty" }, `Hidden while a user is picked: the plan cache doesn't record who ran a statement.`)
+      : recentTable(rec, names),
   ];
 }
 

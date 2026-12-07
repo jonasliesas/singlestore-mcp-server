@@ -156,3 +156,40 @@ def test_long_sql_is_clamped_and_expand_collapse_all_survive_refresh(ui, studio)
     page.wait_for_timeout(6000)
     assert not f.evaluate("[...document.querySelectorAll('.cm-q tbody tr[data-key]')].some((r) => r.classList.contains('open'))")
     assert not errors.drain()
+
+
+def test_filters_like_query_history(ui, studio) -> None:
+    page, errors = ui
+    f = _open(page, studio)
+    rows = "[...document.querySelectorAll('.cm-q:not(.recent) tbody tr[data-key]')].map((r) => r.dataset.key).join(',')"
+    # User: only that user's queries; the plan-cache list (no user) is hidden with a note; Select all and the kill
+    # button only take what is shown.
+    f.get_by_label("Filter by user").select_option("etl")
+    assert wait_js(f, f"{rows} === '2:78'", 5), text(f)[:800]
+    assert "Running now (1 of 2)" in text(f)
+    assert "the plan cache doesn't record who ran" in text(f)
+    f.get_by_label("Select all running queries shown").check()
+    assert f.get_by_role("button", name="Kill selected (1)").is_enabled()
+    f.get_by_role("button", name="Clear selection").click()
+
+    # Clear filters; then the time filter (running ≥ 1 min) and the type / database / source choices.
+    f.get_by_role("button", name="Clear filters").click()
+    assert wait_js(f, f"{rows} === '1:77,2:78' || {rows} === '2:78,1:77'", 5), text(f)[:800]
+    f.get_by_role("button", name="≥ 1 min").click()
+    assert wait_js(f, f"{rows} === '2:78'", 5)
+    assert "No user statements ran" in text(f)  # the recent statement's 0.4 ms average is under a minute
+    f.get_by_role("button", name="Any").click()
+    assert f.evaluate("[...document.querySelector('[aria-label=\"Filter by type\"]').options].map((o) => o.value).includes('SELECT')")
+    f.get_by_label("Filter by database").select_option("SASDP")
+    assert wait_js(f, "/No user statements ran/.test(document.body.innerText)", 5)  # the recent one has no database
+    f.get_by_role("button", name="Clear filters").click()
+
+    # Search: the SQL; the box keeps its focus and text across the 5 s auto-refresh.
+    box = f.get_by_label("Search the queries")
+    box.click()
+    box.press_sequentially("north")
+    assert wait_js(f, f"{rows} === '1:77'", 5)
+    page.wait_for_timeout(6000)
+    assert f.evaluate("document.activeElement?.classList.contains('cm-qf-search') && document.activeElement.value === 'north'")
+    assert f.evaluate(rows) == "1:77"
+    assert not errors.drain()

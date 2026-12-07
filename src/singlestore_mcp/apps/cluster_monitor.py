@@ -242,6 +242,7 @@ def _recent(names: dict[int, str]) -> list[dict[str, Any]]:
             "ago_s": max(0, int(r["AGO_S"] or 0)),
             "own": history_store.is_studio_query(r["QUERY_TEXT"], r["DATABASE_NAME"]),
             "stmt": history_store.statement_key(r["QUERY_TEXT"], r["DATABASE_NAME"] or None, parameterized=True),
+            "origin": history_store.origin(r["QUERY_TEXT"]),  # probable sender (SAS CAS, SAS EP, …), as in Query History
         })
     return out
 
@@ -323,6 +324,7 @@ def collect(include_internal: bool = False) -> dict[str, Any]:
                 # This server's own statements (this monitor, the alert checks, …: "/* s2-…" marker).
                 "own": history_store.is_studio_query(q["INFO"], q["DB"]),
                 "stmt": history_store.statement_key(q["INFO"], q["DB"] or None) if q["INFO"] else None,
+                "origin": history_store.origin(q["INFO"]),
             }
             for q in queries
         ],
