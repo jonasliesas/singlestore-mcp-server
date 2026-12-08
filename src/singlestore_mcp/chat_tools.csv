@@ -209,12 +209,18 @@ sql_editor_assistant,read,,reads only
 sql_editor_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
 sql_editor_classify,read,,reads only
 sql_editor_execute,confirm,,"runs SQL the editor would ask about (writes, DDL)"
+sql_editor_explain,read,,reads only (EXPLAIN compiles the statement; nothing runs)
+sql_editor_explain_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
 sql_editor_files,read,,reads only
 sql_editor_history,read,,reads only
 sql_editor_history_clear,confirm,,"deletes saved statements, tests, workloads or their runs"
 sql_editor_history_entry,read,,reads only
 sql_editor_inbox,read,,reads only
 sql_editor_open_file,read,,reads only
+sql_editor_plan_text,read,,reads only
+sql_editor_profile,confirm,,PROFILE runs the statement once more on the cluster
+sql_editor_profile_stop,do,,stops a run the user started (the rows read so far stay)
+sql_editor_profile_wait,read,,reads only
 sql_editor_query,read,,reads only
 sql_editor_reply,never,,"answers into a SQL Editor's chat panel: for Claude Desktop, not this chat"
 sql_editor_rows,read,,reads only

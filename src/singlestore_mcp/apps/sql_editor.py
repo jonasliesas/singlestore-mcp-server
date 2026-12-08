@@ -12,6 +12,7 @@ The editor's draft, run history and recent files are kept server-side (see
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -835,6 +836,182 @@ def sql_editor_ask_cancel(editor_id: str) -> CallToolResult:
     """Stop the in-app answer that is running for one SQL Editor."""
     stopped = assistant.cancel(editor_id)
     return tool_result("Stopped." if stopped else "Nothing to stop.", {"stopped": stopped})
+
+
+# ---------------------------------------------------------------- Explain: the plan, its analysis, PROFILE, Claude
+# The Query History's analysis on the editor's SQL (query_history.analyze_sql / profile_sql). The big texts (the raw
+# EXPLAIN / PROFILE JSON, a long EXPLAIN text) stay server-side (stash) and the page fetches them when shown, so the
+# results stay small. Ask Claude uses the Query History's in-app Claude with the key "editor:<hash>"; the page polls
+# query_history_answer and stops it with query_history_ask_cancel.
+RUNS_QUERY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)  # PROFILE runs the statement (reads only)
+_TEXT_INLINE = 20_000      # an EXPLAIN text up to this many characters comes inline
+_DDL_MAX = 4_000
+_RESULT_MAX = 45_000       # the explain result's size for the model (structuredContent), at most
+_analyses: dict[str, dict[str, Any]] = {}    # key -> the last analysis (Ask Claude reuses it)
+_measured: dict[str, dict[str, Any]] = {}    # key -> the last PROFILE's figures (for Claude's prompt)
+_profiles: dict[str, dict[str, Any]] = {}    # profile job id -> {thread, result, error, conn, stopped}
+_explain_lock = threading.Lock()
+PROFILE_WAIT_S = 20.0      # a PROFILE call answers "pending" after this long; the page then asks again
+
+
+def explain_key(sql: str, database: str | None) -> str:
+    import hashlib
+
+    from . import query_history as qh
+
+    return "editor:" + hashlib.sha1(f"{database or ''}\0{qh._bare(sql)}".encode()).hexdigest()[:16]
+
+
+def _remember(store: dict[str, Any], key: str, value: Any, keep: int = 16) -> None:
+    with _explain_lock:
+        store.pop(key, None)
+        store[key] = value
+        while len(store) > keep:
+            store.pop(next(iter(store)))
+
+
+def _stash_text(text: str | None) -> str | None:
+    from ._core import stash
+
+    return stash(text) if text else None
+
+
+def _for_page(a: dict[str, Any]) -> dict[str, Any]:
+    """analyze_sql's result for the page: raw JSON stashed (``raw_id``), a long EXPLAIN text too, DDL cut."""
+    tree = a.get("tree")
+    tree = {k: v for k, v in tree.items() if k != "raw"} | {"raw_id": _stash_text(tree.get("raw"))} if tree else None
+    lines = a["explain"]["lines"]
+    text = "\n".join(lines)
+    explain = ({"lines": lines, "error": a["explain"]["error"]} if len(text) <= _TEXT_INLINE
+               else {"lines": [], "error": a["explain"]["error"], "text_id": _stash_text(text), "line_count": len(lines)})
+    out = {k: v for k, v in a.items() if k not in ("event", "tree", "explain", "plan")} | {"tree": tree, "explain": explain}
+    out["tables"] = [t | {"ddl": (t.get("ddl") or "")[:_DDL_MAX] or None} for t in a["tables"]]
+    if len(json.dumps(out, default=str)) > _RESULT_MAX:  # a very big plan: the tables' DDL goes first, then the tree
+        out["tables"] = [{k: v for k, v in t.items() if k != "ddl"} for t in out["tables"]]
+        if tree and len(json.dumps(out, default=str)) > _RESULT_MAX:
+            out["tree"] = {**tree, "operators": [], "too_big": True}
+    return out
+
+
+def _explain_summary(a: dict[str, Any]) -> str:
+    lines = [f"EXPLAIN of a statement in {a.get('database') or 'the default database'} (nothing ran): "
+             + " ".join(a["sql"].split())[:300]]
+    lines += [f"- [{r['severity']}] {r['title']}: {r['detail'][:300]}" for r in a["recommendations"]]
+    return "\n".join(lines)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def sql_editor_explain(sql: str, database: str | None = None) -> CallToolResult:
+    """EXPLAIN one statement from the SQL Editor (it compiles; nothing runs) with the Query History's analysis: the
+    plan as a tree (and EXPLAIN text / JSON) and findings such as broadcasts, reshuffles, nested-loop joins, missing
+    statistics, sort / shard keys. SELECT, INSERT, REPLACE, UPDATE, DELETE and CREATE TABLE … AS SELECT only."""
+    from . import query_history as qh
+
+    a = qh.analyze_sql(sql, database)
+    key = explain_key(a["sql"], database)
+    _remember(_analyses, key, a)
+    return tool_result(_explain_summary(a), {**_for_page(a), "key": key})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def sql_editor_plan_text(text_id: str) -> CallToolResult:
+    """A long text of an Explain or Profile the page shows on demand (raw JSON, a long EXPLAIN)."""
+    from ._core import unstash
+
+    text = unstash(text_id)
+    return tool_result(f"{len(text)} characters", {"text": text})
+
+
+def _profile_page(job: dict[str, Any]) -> CallToolResult:
+    if job.get("error"):
+        raise ValueError(job["error"])
+    r = job.get("result")
+    if r is None:
+        return tool_result("PROFILE is still running.", {"pending": True, "job": job["id"],
+                                                         "elapsed_ms": round((time.monotonic() - job["t"]) * 1000)})
+    tree = {k: v for k, v in r.items() if k != "raw"} | {"raw_id": _stash_text(r.get("raw"))}
+    return tool_result(f"Profiled: {r.get('total_ms') or r['wall_ms']} ms.", {"pending": False, "job": job["id"], **tree})
+
+
+def _wait_profile(job_id: str, wait_s: float) -> CallToolResult:
+    job = _profiles.get(job_id)
+    if job is None:
+        raise LookupError("That PROFILE is no longer known (the server restarted?); profile it again.")
+    job["thread"].join(wait_s)
+    return _profile_page(job)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=RUNS_QUERY)
+def sql_editor_profile(sql: str, database: str | None = None, timeout_s: float = 300) -> CallToolResult:
+    """PROFILE one read-only statement from the SQL Editor (SELECT / WITH; never a SAS EP call): it runs once more and
+    the operator tree comes back with actual rows, time, memory, spilling and segments skipped. Cancelled after
+    ``timeout_s`` (at most 30 min). Answers ``pending`` with a ``job`` after ~20 s: ask sql_editor_profile_wait."""
+    from . import query_history as qh
+
+    timeout_s = max(5.0, min(float(timeout_s), 1800.0))
+    target, why_not = qh._profile_target(qh._bare(sql))
+    if not target:
+        raise ValueError(why_not)
+    key = explain_key(sql, database)
+    job: dict[str, Any] = {"id": _new_id(), "t": time.monotonic(), "result": None, "error": None, "conn": None,
+                           "stopped": False}
+
+    def started(conn_id: int, tag: str) -> None:
+        job["conn"] = (conn_id, tag)
+
+    def run() -> None:
+        try:
+            r = qh.profile_sql(sql, database, timeout_s, on_start=started)
+            _remember(_measured, key, {"total_ms": r.get("total_ms"), "wall_ms": r.get("wall_ms"),
+                                       "slowest": qh.slowest_operators(r)})
+            job["result"] = r
+        except Exception as exc:  # noqa: BLE001 - shown in the page
+            job["error"] = "Stopped." if job["stopped"] else str(exc)[:500]
+
+    job["thread"] = threading.Thread(target=run, name="sql-editor-profile", daemon=True)
+    _remember(_profiles, job["id"], job, keep=8)
+    job["thread"].start()
+    return _wait_profile(job["id"], PROFILE_WAIT_S)
+
+
+def _new_id() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:12]
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def sql_editor_profile_wait(job: str) -> CallToolResult:
+    """A PROFILE sql_editor_profile started: its result, or ``pending`` again after ~20 s."""
+    return _wait_profile(job, PROFILE_WAIT_S)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=CONTROLS_JOB)
+def sql_editor_profile_stop(job: str) -> CallToolResult:
+    """Stop a running PROFILE (KILL QUERY on its own connection, only if it still runs that statement)."""
+    from .. import compare
+
+    j = _profiles.get(job)
+    if not j or j.get("result") is not None or j.get("error") or not j.get("conn"):
+        return tool_result("Nothing to stop.", {"stopped": False})
+    j["stopped"] = True
+    stopped = compare._kill(*j["conn"])
+    return tool_result("Stopped." if stopped else "Nothing to stop.", {"stopped": bool(stopped)})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=STARTS_JOB)
+def sql_editor_explain_ask(sql: str, database: str | None = None, question: str | None = None,
+                           profile: str | None = None) -> CallToolResult:
+    """Ask the in-app Claude how to make one statement from the SQL Editor faster (its EXPLAIN, the analysis, the
+    tables and a PROFILE if one ran); poll query_history_answer with the returned ``key``."""
+    from . import query_history as qh
+
+    key = explain_key(sql, database)
+    a = _analyses.get(key) or qh.analyze_sql(sql, database)
+    _remember(_analyses, key, a)
+    started = qh._ask_in_app(key, qh.explain_prompt(a, question, _measured.get(key)), profile,
+                             retry_key=f"{key}\n{question or ''}")
+    return tool_result("Claude is looking at the statement.", {"key": key, "started": True, "already_running": not started})
 
 
 # ---------------------------------------------------------------- start-up prefetch

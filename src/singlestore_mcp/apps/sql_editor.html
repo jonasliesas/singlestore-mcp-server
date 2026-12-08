@@ -8,6 +8,7 @@
 <!--S2:VENDOR:codemirror-bundle.js-->
 <!--S2:VENDOR:singlestore_functions.json-->
 <!--S2:VENDOR:s2-charts.js-->
+<!--S2:VENDOR:s2-plan-view.js-->
 <!--S2:VENDOR:sas-complete.js-->
 <!--S2:VENDOR:sas-funcs.js-->
 <!--S2:VENDOR:s2-load-file.js-->
@@ -199,6 +200,18 @@
   .sq-sasrun { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .sq-sasrun .warn { color: var(--s2-warn); }
   .sq-viya.pinned { border-color: var(--lang-cas); }
+  /* Explain: a Plan tab next to the results (the plan tree and findings from vendor/s2-plan-view.js, as in Query History) */
+  .sq-panetabs[hidden], .sq-planview[hidden] { display: none; }
+  .sq-panetabs .sq-tab .x { border: 0; background: none; padding: 0 2px; cursor: pointer; color: var(--s2-text-3); font-size: 12px; }
+  .sq-planview { flex: 1; overflow: auto; min-height: 0; padding: 0 12px 12px; font-size: var(--s2-fs-xs); }
+  .sq-planview h2 { font-size: var(--font-text-md-size, 14px); margin: 0; font-weight: var(--font-weight-semibold, 600); }
+  .sq-planview h3 { font-size: var(--s2-fs-sm, 13px); margin: 14px 0 2px; font-weight: var(--font-weight-semibold, 600); }
+  .sq-planview .qh-planbar { margin-top: 8px; }
+  .sq-plansql { max-height: 110px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
+  .sq-planview .s2-pre.raw { max-height: 360px; overflow: auto; white-space: pre; }
+  .sq-planask { display: flex; gap: 6px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .sq-planask .s2-input { flex: 1; min-width: 200px; font-size: var(--s2-fs-xs); }
+  .sq-plantables { margin-top: 10px; } .sq-plantables summary { cursor: pointer; color: var(--s2-text-2); }
 </style>
 </head>
 <body>
@@ -524,7 +537,9 @@ const histPanel = h("div", { class: "sq-files sq-hist", hidden: true, "aria-labe
 const wlPanel = h("div", { class: "sq-files sq-towl", hidden: true, role: "group", "aria-label": "Send to a workload" });
 const sasPanel = h("div", { class: "sq-files sq-sasopts", hidden: true, role: "group", "aria-label": "SAS options" });
 const claudeBtn = h("button", { class: "s2-btn s2-ask sq-claude-btn", title: "Ask Claude about this SQL (a chat panel on the right)", onclick: () => toggleChat() });
-const resultsEl = h("section", { class: "sq-results", "aria-label": "Results" }, resultView);
+const paneTabs = h("div", { class: "sq-tabs sq-panetabs", role: "tablist", "aria-label": "Results or plan", hidden: true });
+const planView = h("div", { class: "sq-planview", role: "tabpanel", "aria-label": "Plan", hidden: true });
+const resultsEl = h("section", { class: "sq-results", "aria-label": "Results" }, paneTabs, resultView, planView);
 const mainEl = h("div", { class: "sq-main" }, editorBox, splitEl, resultsEl);
 const bodyEl = h("div", { class: "sq-body" }, treeEl, mainEl, chatView);
 root.replaceChildren(headEl, filePanel, histPanel, wlPanel, sasPanel, bodyEl);
@@ -865,6 +880,7 @@ const view = new CM.EditorView({
       CM.Prec.highest(CM.keymap.of([
         { key: "Mod-Shift-Enter", run: () => { runAll(); return true; } },
         { key: "Mod-Enter", run: () => { run(); return true; } },
+        { key: "Mod-e", run: () => { explain(); return true; } },
         { key: "Mod-s", run: () => { saveFile(); return true; } },
         { key: "Mod-Shift-l", run: () => { cycleLanguage(); return true; } },
       ])),
@@ -1319,6 +1335,7 @@ async function firstAnswer(tool, args) {
 // database (history's Run passes its own).
 async function run(sql = statementAtCursor(), database = state.database, lang = state.language) {
   if (!sql || state.running) return;
+  showPane("results");
   const hintOk = state.hintOk === sql;
   if (!checkHint(sql, lang, database)) return;
   if (!hintOk && (await subqueryHint(sql, lang, database))) return;
@@ -1637,6 +1654,7 @@ async function runAll() {
   if (state.running) return;
   const statements = editorStatements();
   if (!statements.length) return;
+  showPane("results");
   state.running = true; state.error = null; state.confirm = null; state.batch = null;
   renderResults(); renderHeader();
   let writes;
@@ -1956,6 +1974,7 @@ function renderResults() {
     outEl.replaceChildren(exampleChips() ?? "", h("details", { class: "sq-placeholder sq-keys" }, h("summary", {}, "Keyboard shortcuts"),
       "Press ", h("kbd", {}, "Ctrl"), "+", h("kbd", {}, "Enter"), " (", h("kbd", {}, "⌘"), "+", h("kbd", {}, "Enter"), " on Mac) to run the statement at the cursor, or the selected text; ",
       h("kbd", {}, "Ctrl"), "+", h("kbd", {}, "Shift"), "+", h("kbd", {}, "Enter"), " runs every statement in the editor (Run all). ",
+      h("kbd", {}, "Ctrl"), "+", h("kbd", {}, "E"), " explains the statement at the cursor (its plan, in a Plan tab; nothing runs). ",
       "Autocomplete suggests keywords, SingleStore functions, databases, tables and columns as you type; ", h("kbd", {}, "Ctrl"), "+", h("kbd", {}, "Space"), " opens it on demand. ",
       "Statements that change data or schema ask for confirmation first.",
       tabbed() ? h("br") : null,
@@ -2231,6 +2250,239 @@ async function findInHistory(s, btn) {
   finally { btn.disabled = false; }
 }
 
+// ---------------------------------------------------------------- Explain: the Plan tab
+// Explain (Ctrl+E) EXPLAINs the selection or the statement at the cursor in the tab's database (it compiles; nothing
+// runs) and shows the Query History's analysis in a Plan tab next to the results: the plan as a tree (vendor/s2-plan-view.js,
+// the same as Query History's), the EXPLAIN text and JSON, the findings, Profile (runs it once, after asking) and Ask
+// Claude (the in-app Claude; the server builds the question from the SQL, the plan and the analysis).
+// state.plan: {sql, database, loading, error, result, view, texts, profile: {loading, job, result, error}, claude, question}
+let planAssistant = null;
+const msText = (ms) => (ms < 1000 ? `${fmt.number(ms)} ms` : secsText(ms));
+function showPane(pane) {
+  state.pane = state.plan ? pane : "results";
+  const onPlan = state.pane === "plan";
+  resultView.hidden = onPlan;
+  planView.hidden = !onPlan;
+  paneTabs.hidden = !state.plan;
+  if (!state.plan) { paneTabs.replaceChildren(); return; }
+  const tabBtn = (id, label, extra) => h("button", { class: "sq-tab", role: "tab", "aria-selected": String(state.pane === id),
+    onclick: () => showPane(id) }, label, extra ?? null);
+  paneTabs.replaceChildren(tabBtn("results", "Results"),
+    tabBtn("plan", ["Plan", state.plan.loading ? h("span", { class: "s2-spinner" }) : null],
+      h("span", { class: "x", role: "button", "aria-label": "Close the plan", title: "Close the plan",
+        onclick: (e) => { e.stopPropagation(); closePlan(); } }, "✕")));
+  if (onPlan) renderPlan();
+}
+function closePlan() {
+  const p = state.plan;
+  if (p?.claude?.running) S2.callTool("query_history_ask_cancel", { key: p.result?.key }).catch(() => {});
+  if (p?.profile?.job && p.profile.loading) S2.callTool("sql_editor_profile_stop", { job: p.profile.job }).catch(() => {});
+  state.plan = null;
+  planView.replaceChildren();
+  showPane("results");
+}
+
+async function explain(sql = statementAtCursor(), database = state.database) {
+  if (isSas()) { S2.toast("Explain is for SingleStore SQL: set Run as to SingleStore", "err"); return; }
+  if (!sql) { S2.toast("Put the cursor in a statement (or select one) to explain it", "err"); return; }
+  if (state.plan?.claude?.running) S2.callTool("query_history_ask_cancel", { key: state.plan.result?.key }).catch(() => {});
+  const p = (state.plan = { sql, database, loading: true, error: null, result: null, view: "tree", texts: {}, profile: null, claude: null, question: "" });
+  showPane("plan");
+  try { p.result = await S2.callTool("sql_editor_explain", { sql, database }); }
+  catch (e) { p.error = cleanError(e); }
+  p.loading = false;
+  if (state.plan === p) showPane(state.pane);
+}
+
+// A long text (raw JSON, a long EXPLAIN) the server kept: fetched when its view is shown.
+function planText(p, id) {
+  const t = p.texts[id];
+  if (!t) {
+    p.texts[id] = { loading: true };
+    S2.callTool("sql_editor_plan_text", { text_id: id })
+      .then((r) => { p.texts[id] = { text: r.text }; }, (e) => { p.texts[id] = { error: cleanError(e) }; })
+      .finally(() => { if (state.plan === p) renderPlan(); });
+    return h("div", { class: "s2-small s2-muted" }, h("span", { class: "s2-spinner" }), " Loading…");
+  }
+  if (t.loading) return h("div", { class: "s2-small s2-muted" }, h("span", { class: "s2-spinner" }), " Loading…");
+  if (t.error) return S2.errorBox(t.error);
+  return h("pre", { class: "s2-pre raw" }, t.text);
+}
+
+async function runPlanProfile(p) {
+  const r = p.result;
+  const ok = await S2.confirmDanger({ title: "Profile this statement?",
+    detail: `PROFILE runs the statement once on the cluster${p.database ? ` in ${p.database}` : ""} and measures each operator (actual rows, time, memory). It only reads; it is cancelled after 5 minutes, and Stop cancels it.`,
+    sql: r.sql, confirmLabel: "Profile it" });
+  if (!ok || state.plan !== p) return;
+  const pr = (p.profile = { loading: true, job: null, result: null, error: null });
+  renderPlan();
+  try {
+    let d = await S2.callTool("sql_editor_profile", { sql: r.sql, database: p.database, timeout_s: 300 });
+    while (d.pending) {
+      pr.job = d.job; pr.elapsed = d.elapsed_ms;
+      if (state.plan === p) renderPlan();
+      d = await S2.callTool("sql_editor_profile_wait", { job: d.job });
+    }
+    pr.result = d;
+    p.view = "profile";
+  } catch (e) { pr.error = cleanError(e); }
+  pr.loading = false;
+  if (state.plan === p) renderPlan();
+}
+async function stopPlanProfile(p) {
+  const pr = p.profile;
+  if (!pr?.job) return;
+  try { await S2.callTool("sql_editor_profile_stop", { job: pr.job }); }
+  catch (e) { S2.toast(`Couldn't stop: ${cleanError(e).message}`, "err"); }
+}
+
+// Ask Claude: in the app when Claude Code is there (Stop works, the answer shows here), else the Claude chat.
+function planChatPrompt(p) {
+  const r = p.result;
+  const recs = r.recommendations.map((x) => `- [${x.severity}] ${x.title}: ${x.detail}${x.sql ? `\n  ${x.sql}` : ""}`).join("\n");
+  return `${p.question || "How can this SingleStore query be made faster?"} (database ${p.database ?? "default"}; it hasn't run, the plan is EXPLAIN's)\n\n${r.sql}`
+    + (recs ? `\n\nThe SQL Editor's analysis:\n${recs}` : "") + (r.explain.lines.length ? `\n\nEXPLAIN:\n${r.explain.lines.join("\n").slice(0, 6000)}` : "");
+}
+async function askPlan(p) {
+  if (!planAssistant) {
+    try { planAssistant = await S2.callTool("sql_editor_assistant", {}); }
+    catch { planAssistant = { available: false, reason: "Couldn't check for Claude Code." }; }
+  }
+  if (!planAssistant.available) {
+    if (!S2.inBrowserView() && await S2.sendPrompt(planChatPrompt(p), { quiet: true })) { S2.toast("Sent to the Claude chat", "ok"); return; }
+    p.claude = { error: `Claude isn't available here: ${planAssistant.reason}` };
+    renderPlan();
+    return;
+  }
+  const c = (p.claude = { running: true, job: null });
+  renderPlan();
+  let key;
+  try { key = (await S2.callTool("sql_editor_explain_ask", { sql: p.result.sql, database: p.database, question: p.question || null })).key; }
+  catch (e) { p.claude = { error: cleanError(e).message }; if (state.plan === p) renderPlan(); return; }
+  c.key = key;
+  const poll = async () => {
+    if (p.claude !== c || !c.running) return;
+    try {
+      const r = await S2.callTool("query_history_answer", { key });
+      if (p.claude !== c) return;
+      if (r.answer) p.claude = { answer: r.answer };
+      else { c.job = r.job; setTimeout(poll, 1000); }
+    } catch (e) { if (p.claude === c) p.claude = { error: cleanError(e).message }; }
+    if (state.plan === p) renderPlan();
+  };
+  setTimeout(poll, 1200);
+}
+async function stopPlanAsk(p) {
+  const key = p.claude?.key ?? p.result?.key;
+  p.claude = { answer: { text: "Stopped.", kind: "note" } };
+  renderPlan();
+  try { await S2.callTool("query_history_ask_cancel", { key }); } catch {}
+}
+// Claude's answer: plain text with ``` code blocks (Copy, and Add to editor for SQL).
+function planAnswer(text) {
+  const parts = [];
+  const re = /```[\w-]*\n?([\s\S]*?)```/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    const before = text.slice(last, m.index).trim();
+    if (before) parts.push(h("div", { class: "txt" }, before));
+    const code = m[1].replace(/\s+$/, "");
+    parts.push(h("pre", { class: "s2-pre" }, code), ...planSqlActions(code));
+    last = re.lastIndex;
+  }
+  const rest = text.slice(last).trim();
+  if (rest) parts.push(h("div", { class: "txt" }, rest));
+  return parts;
+}
+const planSqlActions = (sql) => [
+  h("button", { class: "s2-btn ghost", style: { marginTop: "4px" }, onclick: () => S2.copy(sql) }, "Copy"),
+  h("button", { class: "s2-btn ghost", style: { marginTop: "4px" }, title: "Put it in the editor below your text, selected (nothing runs)",
+    onclick: () => { placeSql(sql); view.focus(); } }, "Add to editor")];
+function planClaudeBox(p) {
+  const c = p.claude;
+  if (!c) return null;
+  if (c.running) {
+    const j = c.job;
+    return h("div", { class: "qh-claude", "aria-label": "Claude's answer" },
+      h("div", { class: "who" }, h("span", { class: "s2-spinner" }),
+        ` Claude · ${j ? `${j.activity}${j.seconds >= 5 ? ` · ${j.seconds}s` : ""}` : "Starting…"} `,
+        h("button", { class: "s2-btn ghost", onclick: () => stopPlanAsk(p) }, "Stop")),
+      j?.partial ? planAnswer(j.partial) : h("div", { class: "txt s2-faint" },
+        "Claude reads the statement, the plan and the tables, and may run a few read-only checks. This usually takes 30–90 seconds."));
+  }
+  if (c.error) return h("div", { class: "s2-error", style: { marginTop: "10px" } }, c.error);
+  const a = c.answer;
+  return h("div", { class: "qh-claude", "aria-label": "Claude's answer" },
+    h("div", { class: "who" }, a.kind === "claude" ? "Claude" : a.kind === "error" ? "Couldn't answer" : "Note"), planAnswer(a.text));
+}
+
+function renderPlan() {
+  const p = state.plan;
+  if (!p || planView.hidden) return;
+  const head = h("div", { class: "qh-planbar" }, h("h2", {}, "Plan"),
+    S2.engineChip("s2", connFor("s2"), { verb: "Explained" }),
+    h("span", { class: "s2-faint" }, p.database ? `in ${p.database}` : "in the default database"));
+  if (p.loading) {
+    planView.replaceChildren(head, h("pre", { class: "s2-pre sq-plansql" }, p.sql),
+      h("div", { class: "s2-small s2-muted" }, h("span", { class: "s2-spinner" }), " EXPLAIN, the tables' design and the analysis (EXPLAIN compiles the statement; nothing runs)…"));
+    return;
+  }
+  if (p.error) {
+    planView.replaceChildren(head, h("pre", { class: "s2-pre sq-plansql" }, p.sql), S2.errorBox(p.error),
+      h("div", { class: "s2-toolbar" }, h("button", { class: "s2-btn", onclick: () => explain(p.sql, p.database) }, "Explain again")));
+    return;
+  }
+  const r = p.result, pr = p.profile;
+  const views = [];
+  if (r.tree) views.push(["tree", "Tree"]);
+  if (r.explain.lines.length || r.explain.text_id) views.push(["text", "Text"]);
+  if (r.tree?.raw_id) views.push(["json", "JSON"]);
+  if (pr?.result) views.push(["profile", "Profile"]);
+  if (pr?.result?.raw_id) views.push(["pjson", "Profile JSON"]);
+  const cur = views.some(([v]) => v === p.view) ? p.view : views[0]?.[0];
+  const profileBtn = pr?.loading
+    ? [h("span", { class: "s2-small s2-muted" }, h("span", { class: "s2-spinner" }), ` Profiling…${pr.elapsed ? ` ${msText(pr.elapsed)}` : ""}`),
+       h("button", { class: "s2-btn ghost", disabled: !pr.job, title: "Cancel the PROFILE on the cluster", onclick: () => stopPlanProfile(p) }, "Stop")]
+    : h("button", { class: "s2-btn", disabled: !r.profile_allowed, title: r.profile_allowed
+        ? "PROFILE runs the statement once and measures each operator: actual rows, time, memory, spilling, segments skipped (asks first)"
+        : r.profile_why_not ?? "This statement can't be profiled", onclick: () => runPlanProfile(p) }, pr?.result ? "Profile again" : "Profile (runs it)");
+  let body = null;
+  if (cur === "tree") body = r.tree.too_big ? h("div", { class: "s2-small s2-faint" }, "The plan is too big to draw here: see Text or JSON.") : S2Plan.tree(r.tree);
+  else if (cur === "text") body = r.explain.text_id ? planText(p, r.explain.text_id) : h("pre", { class: "s2-pre raw" }, r.explain.lines.join("\n"));
+  else if (cur === "json") body = planText(p, r.tree.raw_id);
+  else if (cur === "profile") body = h("div", {}, h("div", { class: "s2-small", style: { marginTop: "6px" } },
+    `Profiled run: ${msText(pr.result.total_ms ?? pr.result.wall_ms)} on the server${pr.result.wall_ms ? ` (${msText(pr.result.wall_ms)} including reading the result)` : ""}.`), S2Plan.tree(pr.result));
+  else if (cur === "pjson") body = planText(p, pr.result.raw_id);
+  const recs = r.recommendations ?? [];
+  planView.replaceChildren(...[
+    h("div", { class: "qh-planbar" }, h("h2", {}, "Plan"),
+      S2.engineChip("s2", connFor("s2"), { verb: "Explained" }),
+      h("span", { class: "s2-faint" }, p.database ? `in ${p.database}` : "in the default database"),
+      views.length > 1 ? h("span", { class: "sq-seg", role: "group", "aria-label": "Plan view" },
+        views.map(([v, label]) => h("button", { "aria-pressed": String(v === cur), onclick: () => { p.view = v; renderPlan(); } }, label))) : null,
+      h("span", { class: "s2-spacer" }), profileBtn,
+      S2.askClaudeButton({ disabled: p.claude?.running, title: "Ask Claude: Claude looks at the statement, the plan and the tables (read-only) and answers here",
+        onclick: () => askPlan(p) }),
+      h("button", { class: "s2-btn ghost", title: "EXPLAIN it again (e.g. after ANALYZE TABLE or a change to the tables)", onclick: () => explain(p.sql, p.database) }, "↻")),
+    h("pre", { class: "s2-pre sq-plansql" }, r.sql),
+    pr?.error ? S2.errorBox(pr.error) : null,
+    planClaudeBox(p),
+    h("div", { class: "sq-planask" },
+      h("input", { class: "s2-input", type: "text", value: p.question, placeholder: "Your own question for Claude (optional)…", "aria-label": "Question for Claude about the plan",
+        oninput: (e) => { p.question = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter" && !p.claude?.running) askPlan(p); } })),
+    body,
+    !r.tree && r.explain.error ? h("div", { class: "s2-small s2-faint", style: { marginTop: "6px" } }, r.explain.error) : null,
+    h("h3", {}, "Findings"),
+    recs.length ? recs.map((rec) => S2Plan.recCard(rec, planSqlActions)) : h("div", { class: "s2-small s2-faint" }, "Nothing to report."),
+    r.tables?.length ? h("details", { class: "sq-plantables" }, h("summary", {}, `Tables (${r.tables.length})`),
+      r.tables.map((tb) => h("div", { style: { marginTop: "6px" } }, h("strong", {}, `${tb.database}.${tb.table}`), " ",
+        tb.error ? h("span", { class: "s2-faint" }, tb.error)
+          : h("span", { class: "s2-faint" }, `${tb.reference ? "reference" : tb.rowstore ? "rowstore" : "columnstore"} · shard key ${tb.shard_key == null ? "none" : tb.shard_key === "" ? "() keyless" : `(${tb.shard_key})`} · sort key ${tb.sort_key == null ? "none" : tb.sort_key === "" ? "() unordered" : `(${tb.sort_key})`}`),
+        tb.ddl ? h("pre", { class: "s2-pre raw" }, tb.ddl) : null))) : null,
+  ].flat(Infinity).filter((k) => k != null && k !== false));
+}
+
 // ⚙ SAS options for this tab (saved with it): PROC SQL OUTOBS / NOEXEC / FEEDBACK, Show pushdown, the session.
 function toggleSasPanel(open = sasPanel.hidden) {
   sasPanel.hidden = !open;
@@ -2331,6 +2583,9 @@ function renderHeader() {
     h("button", { class: "s2-btn", onclick: () => runAll(), disabled: state.running,
       title: `Run every statement in the editor, in order (Ctrl+Shift+Enter), ${S2.ENGINES[engineNow()].prep} ${S2.engineText(engineNow(), connFor(engineNow()))}. Statements that change data are confirmed once for the whole run.` },
       state.running && state.batch ? h("span", { class: "s2-spinner" }) : null, "▶▶ Run all"),
+    isSas() ? null : h("button", { class: "s2-btn", "aria-label": "Explain",
+      title: "EXPLAIN the statement at the cursor or the selection (Ctrl+E): the plan as a tree, text and JSON, with findings and tuning advice as in Query History. It compiles the statement; nothing runs.",
+      onclick: () => explain() }, "Explain"),
     h("label", { class: "sq-onerr", title: "Run all: keep going after a statement fails (otherwise it stops at the first error)" },
       h("input", { type: "checkbox", checked: state.continueOnError,
         onchange: (e) => { state.continueOnError = e.target.checked; scheduleDraftSave(); } }), "Continue on error"),

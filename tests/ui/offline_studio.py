@@ -4,7 +4,8 @@ the Cluster Monitor's data and the test capture's cluster reads replaced by fixe
     python offline_studio.py   -> prints the base URL (http://127.0.0.1:<port>/<token>/), serves until killed
 
 Only for pages whose data comes from those functions (Query History, Cluster Monitor's Queries tab; with
-OFFLINE_SECURITY=1 also the Security view's Users tab and change previews)."""
+OFFLINE_SECURITY=1 also the Security view's Users tab and change previews; with OFFLINE_EDITOR=1 the SQL Editor's
+Explain)."""
 
 from __future__ import annotations
 
@@ -126,6 +127,58 @@ def _fake_assistant() -> None:
         deliver(editor_id, f"Fake analysis of {prompt.count(chr(10) + '## ')} statements; plans differ: "
                            f"{'yes' if 'Plans differ' in prompt else 'no'}.\n```sql\nSELECT 1\n```", "claude")
     assistant._run = run
+
+
+# OFFLINE_EDITOR=1: the SQL Editor on a database SASDP with two tables, and its Explain on fakes: EXPLAIN text / JSON
+# (a join with a broadcast), SHOW CREATE TABLE, a PROFILE run (~0.5 s) and the in-app Claude (as OFFLINE_COMPARE's).
+EDITOR_TREE = [{"op": "Gather", "est_rows": "10", "inputs": [{"op": "HashJoin", "condition": ["o.customer_id = c.id"], "inputs": [
+    {"op": "ColumnStoreFilter", "condition": ["o.day > '2026-01-01'"], "inputs": [
+        {"op": "ColumnStoreScan", "table": "orders", "db": "SASDP", "est_table_rows": "5000000", "index": "KEY __UNORDERED ()"}]},
+    {"op": "Broadcast", "flags": [["warn", "Broadcast: these rows are copied to every leaf"]], "inputs": [
+        {"op": "ColumnStoreScan", "table": "customers", "db": "SASDP", "est_table_rows": "2000"}]}]}]}]
+EDITOR_SEEN: list[str] = []
+
+
+def _offline_editor() -> None:
+    import json
+
+    from singlestore_mcp import query_advisor
+    from singlestore_mcp.apps import query_history, sql_editor
+
+    cols = lambda *names: [{"name": n, "type": "bigint", "key": None} for n in names]  # noqa: E731
+    sql_editor._databases = lambda: ["SASDP"]
+    sql_editor._schema_data = lambda database: {
+        "database": database, "routines": [],
+        "tables": [{"name": "customers", "view": False, "columns": cols("id", "name")},
+                   {"name": "orders", "view": False, "columns": cols("id", "customer_id", "day")}]}
+
+    def query(sql: str, params: tuple[Any, ...] = (), database: str | None = None) -> list[dict[str, Any]]:
+        EDITOR_SEEN.append(sql)
+        if " EXPLAIN " in f" {sql} ":
+            return [{"EXPLAIN": line} for line in ("Gather partitions:all est_rows:10", "HashJoin", "Broadcast",
+                                                    "ColumnStoreScan SASDP.customers")]
+        if "SHOW CREATE TABLE" in sql:
+            name = sql.rsplit(" ", 1)[1].strip("`")
+            return [{"Create Table": f"CREATE TABLE `{name}` (`id` bigint, SHARD KEY (`id`), SORT KEY ())"}]
+        raise RuntimeError(f"offline: {sql[:80]}")
+
+    def explain(statement: str, database: str | None) -> dict[str, Any]:
+        doc = {"explain": EDITOR_TREE}
+        return {"kind": "explain", "operators": json.loads(json.dumps(EDITOR_TREE)), "missing_histograms": [],
+                "warnings": [], "total_ms": None, "raw": json.dumps(doc, indent=1)}
+
+    def profile(target: str, database: str | None, timeout_s: float, on_start: Any = None) -> dict[str, Any]:
+        time.sleep(0.5)
+        ops = [{"op": "Gather", "m": {"actual_total_time": 40, "actual_row_count": 10}, "inputs": [
+            {"op": "ColumnStoreScan", "table": "orders", "m": {"actual_total_time": 35, "actual_row_count": 5000}}]}]
+        return {"kind": "profile", "operators": ops, "missing_histograms": [], "warnings": [], "total_ms": 42,
+                "raw": json.dumps({"profile": ops}), "wall_ms": 50}
+
+    query_history._query = query
+    query_history._explain_json = explain
+    query_history._profile_run = profile
+    query_advisor.column_counts = lambda tables: {}
+    _fake_assistant()
 
 
 def monitor_data(include_internal: bool = False) -> dict[str, Any]:
@@ -279,6 +332,8 @@ def main() -> None:
         _offline_security()
     if os.environ.get("OFFLINE_COMPARE"):
         _offline_compare()
+    if os.environ.get("OFFLINE_EDITOR"):
+        _offline_editor()
     from singlestore_mcp import saved_sql, server_impl, trace_guard
     from singlestore_mcp.apps import cluster_monitor, query_history
     from singlestore_mcp.apps.browser_view import BrowserView

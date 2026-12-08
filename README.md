@@ -18,7 +18,8 @@ identity providers, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **Interactive apps** in Claude (MCP Apps), combined in one **SingleStore
   Workspace** with a left-hand rail:
   - **SQL Editor**: autocomplete for SingleStore SQL, functions and your
-    schema; results grid; Open/Save `.sql` files; procedure-aware statements.
+    schema; results grid; Open/Save `.sql` files; procedure-aware statements;
+    **Explain** (Ctrl+E): the plan and tuning findings as in Query History, Profile and Ask Claude.
   - **Notebook**: SQL, Python and text cells on a Jupyter kernel; SQL results
     become pandas DataFrames; charts; `%sql` / `%%sql` magics; `.ipynb` files
     compatible with SingleStore Notebooks; several notebooks as tabs; "Python in SAS"
@@ -240,6 +241,12 @@ server version's repository database (`SSSTUDIO`, the collector's writes) counts
   signatures), your functions and procedures, databases, tables and columns.
 - **Ctrl+Enter** runs the statement at the cursor, or the selection. Reads run
   right away; statements that change data or schema ask first.
+- **Explain** (Ctrl+E) EXPLAINs the statement at the cursor, or the selection, in the tab's database (it
+  compiles; nothing runs) and opens a **Plan** tab next to the results with the same views and analysis as
+  Query History: the plan as a tree, the EXPLAIN text and JSON, and findings (broadcasts, reshuffles,
+  nested-loop joins, missing statistics, sort / shard keys…). **Profile** runs a read (SELECT / WITH, never a
+  SAS EP call) once after asking and shows actual rows, time and memory per operator (Stop cancels it);
+  **Ask Claude** answers in the panel.
 - Understands `CREATE PROCEDURE / FUNCTION … BEGIN … END` bodies, `DECLARE`
   sections and `DELIMITER //` scripts as one statement.
 - **▶▶ Run all** (Ctrl+Shift+Enter) runs every statement in the editor in

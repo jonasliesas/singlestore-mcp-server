@@ -686,10 +686,15 @@ def recommendations(event: dict[str, Any], explain: dict[str, Any] | None, plan:
                     "Give it a shard key on its main join column if it's joined often.")
 
     if not any(f["severity"] in ("high", "medium") for f in out) and ok and history_store.origin(sql) != "SAS EP":
-        add("info", "No obvious problems found",
-            f"The plan looks reasonable; {_fmt_ms(ms)} is likely what this much data costs. To see exactly where the "
-            "time goes, PROFILE the statement (note: PROFILE runs it again) and look at the slowest operators.",
-            f"PROFILE {sql[:2000]};\nSHOW PROFILE;" if len(sql) < 2000 else None)
+        if event.get("explain_only"):  # the SQL Editor's Explain: nothing has run, so there's no runtime to judge
+            add("info", "No obvious problems found",
+                "The plan looks reasonable. EXPLAIN only shows the optimizer's estimates: to see where the time really "
+                "goes, Profile it (PROFILE runs the statement once) and look at the slowest operators.")
+        else:
+            add("info", "No obvious problems found",
+                f"The plan looks reasonable; {_fmt_ms(ms)} is likely what this much data costs. To see exactly where the "
+                "time goes, PROFILE the statement (note: PROFILE runs it again) and look at the slowest operators.",
+                f"PROFILE {sql[:2000]};\nSHOW PROFILE;" if len(sql) < 2000 else None)
     order = {"high": 0, "medium": 1, "info": 2}
     out.sort(key=lambda f: order[f["severity"]])
     return out
@@ -757,8 +762,25 @@ def analyze_event(event: dict[str, Any]) -> dict[str, Any]:
         "recommendations": recs,
         "stats_tables": _stats_tables(parsed, tables, database),
         "profile_allowed": not event.get("kept") and _profile_target(event.get("query_text") or "")[0] is not None,
-        "sas_ep": _ep_card(event, plan),
+        # The EP card reads the history around a run; SQL that hasn't run (the SQL Editor's Explain) has none.
+        "sas_ep": None if event.get("explain_only") else _ep_card(event, plan),
     }
+
+
+def analyze_sql(sql: str, database: str | None) -> dict[str, Any]:
+    """Tuning analysis of SQL that hasn't run (the SQL Editor's Explain): EXPLAIN / EXPLAIN JSON (they compile; nothing
+    runs), the tables' design and the same findings as for a query from the history, without run statistics."""
+    body = _bare(sql)
+    if not body:
+        raise ValueError("There's no SQL to explain: put the cursor in a statement or select one.")
+    target, why_not = _explain_target(body)
+    if not target:
+        raise ValueError(why_not)
+    a = analyze_event({"query_text": body, "context_database": database or None, "success": True, "explain_only": True})
+    if a["tree"] is None and not a["explain"]["lines"]:
+        raise ValueError(a["explain"]["error"] or "EXPLAIN returned nothing.")
+    why_not_profile = _profile_target(body)[1]
+    return {**a, "sql": body, "database": database or None, "profile_why_not": why_not_profile}
 
 
 def _ep_card(event: dict[str, Any], plan: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1050,36 +1072,58 @@ def analyze_plan(plan_key: str) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ PROFILE (runs the statement; read-only only)
 
+# A SAS EP call anywhere in the text (also an EP format function in the select list): never profiled.
+_EP_CALL = re.compile(r"sasepFunction|\bEP`?\s*\.\s*`?h[0-9A-F]{32}_EP\b", re.I)
+
+
 def _profile_target(sql: str) -> tuple[str | None, str | None]:
     """(statement to PROFILE, why not): only read-only SELECT / WITH, never SELECT … INTO or locking reads."""
     from .. import compare
 
     body = _strip(sql)
+    if history_store.origin(body) == "SAS EP" or _EP_CALL.search(body):
+        return None, "A SAS Embedded Process call runs a SAS job; it isn't profiled."
     if not compare._READ_ONLY.match(body):
         return None, "Only SELECT / WITH statements can be profiled here (PROFILE runs the statement)."
-    if history_store.origin(body) == "SAS EP":
-        return None, "A SAS Embedded Process call runs a SAS job; it isn't profiled."
     if compare._WRITES.search(history_store.strip_comments(body)):
         return None, "This statement writes (INTO / FOR UPDATE / DML), so it isn't profiled."
     return body, None
 
 
 def profile_event(key: str, timeout_s: float = 300) -> dict[str, Any]:
-    """PROFILE one read-only query from the history (it really runs) and read SHOW PROFILE JSON.
+    """PROFILE one read-only query from the history (it really runs) and read SHOW PROFILE JSON."""
+    event = _event(key)
+    if event.get("kept"):
+        raise ValueError("Only the start of this run's SQL was kept locally, so it can't be profiled.")
+    return profile_sql(event.get("query_text") or "", event.get("context_database") or None, timeout_s)
+
+
+def profile_sql(sql: str, database: str | None, timeout_s: float = 300, on_start: Any = None) -> dict[str, Any]:
+    """PROFILE one read-only statement (SELECT / WITH; never a SAS EP call) in ``database``: it really runs once.
 
     Runs on its own connection (PROFILE and SHOW PROFILE must share a session), tagged so it stays out of the
     history; after ``timeout_s`` it's cancelled with KILL QUERY (after checking that connection still runs it)."""
+    target, why_not = _profile_target(_bare(sql))
+    if not target:
+        raise ValueError(why_not)
+    return _profile_run(target, database, timeout_s, on_start)
+
+
+def _bare(sql: str) -> str:
+    """The statement without leading comments and trailing semicolons (as typed in the SQL Editor)."""
+    return re.sub(r"[\s;]+$", "", _strip(sql))
+
+
+def _profile_run(target: str, database: str | None, timeout_s: float,
+                 on_start: Any = None) -> dict[str, Any]:
+    """``on_start(conn_id, job)``: called once the statement's connection is known (Stop cancels it with
+    compare._kill(conn_id, job))."""
     import json
     import uuid
 
     from .. import compare, connections
     from ..db import open_connection
 
-    event = _event(key)
-    target, why_not = ((None, "Only the start of this run's SQL was kept locally, so it can't be profiled.")
-                       if event.get("kept") else _profile_target(event.get("query_text") or ""))
-    if not target:
-        raise ValueError(why_not)
     job = uuid.uuid4().hex[:10]
     # The marker carries "job=…" so compare._kill finds (and only cancels) this very statement.
     marker = f"{_MARKER[:-3]} job={job} */"
@@ -1087,11 +1131,12 @@ def profile_event(key: str, timeout_s: float = 300) -> dict[str, Any]:
     timer = None
     try:
         cur = conn.cursor()
-        database = event.get("context_database") or None
         if database:
             cur.execute(f"USE {quote_identifier(database)}")
         cur.execute("SELECT CONNECTION_ID() AS id")
         conn_id = int(_first_value(cur.fetchone()))
+        if on_start:
+            on_start(conn_id, job)
         killed = {"done": False}
 
         def on_timeout() -> None:
@@ -1367,6 +1412,48 @@ def _tuning_prompt(a: dict[str, Any], question: str | None) -> str:
         "You can check things with the read-only database tools (e.g. row counts, column cardinality, "
         "information_schema). Don't run the slow query itself.",
     ] if p)
+
+
+def explain_prompt(a: dict[str, Any], question: str | None, profile: dict[str, Any] | None = None) -> str:
+    """The in-app Claude's question about a statement from the SQL Editor (analyze_sql's result; it hasn't run)."""
+    recs = "\n".join(f"- [{r['severity']}] {r['title']}: {r['detail']}" + (f"\n  {r['sql']}" if r.get("sql") else "")
+                     for r in a["recommendations"])
+    tables = "\n\n".join(t["ddl"] for t in a["tables"] if t.get("ddl"))
+    measured = ""
+    if profile:
+        ops = ", ".join(f"{o['op']}{' ' + o['table'] if o.get('table') else ''} {o['ms']} ms / {o['rows']} rows"
+                        for o in profile.get("slowest") or [])
+        measured = (f"PROFILE (the user ran it once): {profile.get('total_ms') or profile.get('wall_ms')} ms on the server."
+                    + (f" Slowest operators: {ops}." if ops else ""))
+    return "\n\n".join(p for p in [
+        f"Question: {question or 'How can this query be made faster? Give concrete, prioritized recommendations: rewritten SQL where it helps, and table design changes (shard key, sort key, reference tables, statistics) with the statements to run. Say what you expect each change to gain.'}",
+        f"A statement from the SingleStore SQL Editor (database: {a.get('database') or '(none)'}). It hasn't run: "
+        "the plan below is EXPLAIN's (the optimizer's estimates).",
+        f"```sql\n{sas_ep.masked(a.get('sql') or '')[:12000]}\n```",
+        f"The SQL Editor's own analysis (the same as Query History's):\n{recs}" if recs else "",
+        "EXPLAIN:\n```\n" + "\n".join(a["explain"]["lines"])[:6000] + "\n```" if a["explain"]["lines"] else "",
+        measured,
+        f"Tables:\n```sql\n{tables[:6000]}\n```" if tables else "",
+        "You can check things with the read-only database tools (e.g. row counts, column cardinality, "
+        "information_schema). Don't run the statement itself.",
+    ] if p)
+
+
+def slowest_operators(tree: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
+    """The ``n`` operators of a PROFILE tree with the most time (for Claude's prompt)."""
+    out: list[dict[str, Any]] = []
+
+    def walk(node: dict[str, Any]) -> None:
+        m = node.get("m") or {}
+        if m.get("actual_total_time") is not None:
+            out.append({"op": node["op"], "table": node.get("table"), "ms": m["actual_total_time"],
+                        "rows": m.get("actual_row_count")})
+        for c in node.get("inputs") or []:
+            walk(c)
+
+    for node in tree.get("operators") or []:
+        walk(node)
+    return sorted(out, key=lambda o: -o["ms"])[:n]
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
