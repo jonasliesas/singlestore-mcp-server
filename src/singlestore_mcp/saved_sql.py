@@ -201,6 +201,79 @@ def compare_tests(before_id: str, after_id: str) -> dict[str, Any]:
                        "only_after": sum(1 for r in rows if r["only"] == "after")}}
 
 
+# ------------------------------------------------------------------ saved comparisons (Query History → Compare N)
+# A comparison of 2-4 statements kept with its statements (full SQL, database, statement key: it can be compared
+# again after the history has aged out), the figures and plans as they were, Run all's results and Claude's answer.
+
+MAX_COMPARISONS = 50
+
+
+def _comparison_summary(c: dict[str, Any]) -> dict[str, Any]:
+    job = c.get("job") or {}
+    return {"id": c["id"], "name": c["name"], "created": c["created"], "statement_count": len(c.get("statements") or []),
+            "names": [s.get("name") for s in c.get("statements") or []],
+            "previews": [" ".join((s.get("sql") or "").split())[:120] for s in c.get("statements") or []],
+            "has_runs": bool(job.get("done_runs")), "has_answer": bool((c.get("answer") or {}).get("text"))}
+
+
+def comparisons() -> list[dict[str, Any]]:
+    with _lock:
+        return [_comparison_summary(c) for c in _load().get("comparisons", [])]
+
+
+def comparison(comparison_id: str) -> dict[str, Any] | None:
+    with _lock:
+        return next((c for c in _load().get("comparisons", []) if c["id"] == comparison_id), None)
+
+
+def add_comparison(name: str, statements: list[dict[str, Any]], data: dict[str, Any] | None = None,
+                   job: dict[str, Any] | None = None, answer: dict[str, Any] | None = None,
+                   question: str | None = None) -> dict[str, Any]:
+    """Keep a comparison. ``statements``: [{name, sql, database, stmt, …}] (the SQL is cut at MAX_SQL and then marked
+    ``truncated``, so it is never run cut); ``data``: the comparison's figures and plans; ``job``: Run all's status."""
+    if not 2 <= len(statements or []) <= 4:
+        raise ValueError("A comparison has 2 to 4 statements.")
+    kept = []
+    for s in statements:
+        sql = s.get("sql") or ""
+        kept.append({**{k: s.get(k) for k in ("name", "database", "stmt", "from", "label", "parameterized")},
+                     "sql": sql[:MAX_SQL], "truncated": bool(s.get("truncated")) or len(sql) > MAX_SQL})
+    c = {"id": uuid.uuid4().hex[:12], "name": (name or "").strip()[:200] or " vs ".join(s["name"] for s in kept),
+         "created": _now(), "statements": kept, "data": data, "job": job, "answer": answer,
+         "question": (question or "")[:2000] or None}
+    with _lock:
+        stored = _load()
+        stored.setdefault("comparisons", []).insert(0, c)
+        del stored["comparisons"][MAX_COMPARISONS:]
+        _save(stored)
+    return _comparison_summary(c)
+
+
+def rename_comparison(comparison_id: str, name: str) -> bool:
+    name = (name or "").strip()[:200]
+    if not name:
+        raise ValueError("Give the comparison a name.")
+    with _lock:
+        stored = _load()
+        c = next((x for x in stored.get("comparisons", []) if x["id"] == comparison_id), None)
+        if c is None:
+            return False
+        c["name"] = name
+        _save(stored)
+        return True
+
+
+def delete_comparison(comparison_id: str) -> bool:
+    with _lock:
+        stored = _load()
+        before = len(stored.get("comparisons", []))
+        stored["comparisons"] = [c for c in stored.get("comparisons", []) if c["id"] != comparison_id]
+        if len(stored["comparisons"]) == before:
+            return False
+        _save(stored)
+        return True
+
+
 def _store_test(t: dict[str, Any]) -> None:
     with _lock:
         data = _load()

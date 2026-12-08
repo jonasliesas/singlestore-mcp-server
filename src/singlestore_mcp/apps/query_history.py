@@ -1380,7 +1380,14 @@ def query_history_assistant() -> CallToolResult:
 def query_history_ask(key: str, question: str | None = None, profile: str | None = None) -> CallToolResult:
     """Ask Claude, in the app, how to tune one query from the history; poll query_history_answer for the reply."""
     a = analyze(key)
-    retry_key = f"{key}\n{question or ''}"  # the same question again while it runs (a retry) finds the running job
+    # The same question again while it runs (a retry) finds the running job.
+    started = _ask_in_app(key, _tuning_prompt(a, question), profile, retry_key=f"{key}\n{question or ''}")
+    return tool_result("Claude is looking at the query.", {"started": True, "already_running": not started})
+
+
+def _ask_in_app(key: str, prompt: str, profile: str | None, retry_key: str) -> bool:
+    """Ask the screen's Claude (one question at a time); the answer lands in ``_answers[key]`` (query_history_answer).
+    Also used by the comparison's Ask Claude (history_extras.query_history_ask_compare, key "compare:…")."""
     with _answers_lock:
         if _asking["key"] and assistant.job_state(_WORKER_ID):
             if _asking["key"] != key:
@@ -1389,11 +1396,10 @@ def query_history_ask(key: str, question: str | None = None, profile: str | None
             _answers.pop(key, None)
             _asking["key"] = key
     try:
-        started = assistant.ask(_WORKER_ID, _tuning_prompt(a, question), _deliver, profile, retry_key=retry_key)
+        return assistant.ask(_WORKER_ID, prompt, _deliver, profile, retry_key=retry_key)
     except LookupError:
         _asking["key"] = None
         raise
-    return tool_result("Claude is looking at the query.", {"started": True, "already_running": not started})
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
@@ -1436,7 +1442,7 @@ def _saved_overview() -> dict[str, Any]:
     if pend and not pend.get("running"):
         problem = (f"changed on {pend.get('connection') or pend.get('cluster') or 'the cluster'} by a {pend.get('owner')} "
                    f"at {pend.get('at') or '?'}")
-    return {"items": saved_sql.items(), "tests": saved_sql.tests(), "capture": saved_sql.status(),
+    return {"items": saved_sql.items(), "tests": saved_sql.tests(), "comparisons": saved_sql.comparisons(), "capture": saved_sql.status(),
             "sas_runs": saved_sql.running_windows(), "pending_restore": pend, "restore_error": problem, "keys": saved_sql.keys(),
             "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S}
 

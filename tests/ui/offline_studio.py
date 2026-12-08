@@ -46,18 +46,21 @@ def _events_one(sql: str) -> list[dict[str, Any]]:
              "stmt": history_store.statement_key(sql, "SASDP"), "tables": ["SASDP.customers"]}]
 
 
-# OFFLINE_COMPARE=1: two more runs of another statement (a group, for Compare 2), their full SQL by event key, a fake
-# EXPLAIN JSON, and stored runs of both statements in the local history (the figures of the comparison).
+# OFFLINE_COMPARE=1: two more runs of another statement (a group, for Compare N) and single runs of two more
+# statements, their full SQL by event key, a fake EXPLAIN JSON, stored runs of the statements in the local history (the
+# figures of the comparison) and a fake in-app Claude (answers after ~1.5 s; a question with "slowly" runs until Stop).
 COMPARE_SQL = {"1:1:1": "SELECT name FROM customers WHERE id = 42",
                "1:1:2": "SELECT name, city FROM customers WHERE id = 7 ORDER BY name",
-               "1:1:3": "SELECT name, city FROM customers WHERE id = 8 ORDER BY name"}
+               "1:1:3": "SELECT name, city FROM customers WHERE id = 8 ORDER BY name",
+               "1:1:4": "SELECT c.name FROM customers c JOIN cities t ON t.id = c.city_id WHERE c.id = 9",
+               "1:1:5": "SELECT COUNT(*) FROM orders WHERE region = 'north'"}
 
 
 def _compare_events() -> list[dict[str, Any]]:
     from singlestore_mcp import history_store
 
     out = []
-    for key, ms in (("1:1:2", 1200), ("1:1:3", 1300)):
+    for key, ms in (("1:1:2", 1200), ("1:1:3", 1300), ("1:1:4", 5000), ("1:1:5", 1100)):
         sql = COMPARE_SQL[key]
         out.append({"key": key, "node_id": 1, "finished": NOW, "started": NOW, "ms": ms, "user": "etl", "database": "SASDP",
                     "category": "DML", "ok": True, "rows": 3, "error_code": None, "plan_id": None, "pool": "default_pool",
@@ -78,8 +81,10 @@ def _offline_compare() -> None:
 
     def explain(statement: str, database: str | None) -> dict[str, Any]:
         mid = {"op": "Sort", "order": ["name"]} if "ORDER BY" in statement else {"op": "Project"}
+        join = [{"op": "Broadcast", "inputs": [{"op": "ColumnStoreScan", "table": "cities", "db": "SASDP", "est_table_rows": "50"}]}] if "JOIN" in statement else []
         ops = [{"op": "Gather", "est_rows": "10", "inputs": [{**mid, "inputs": [
-            {"op": "ColumnStoreFilter", "inputs": [{"op": "ColumnStoreScan", "table": "customers", "db": "SASDP", "est_table_rows": "1000"}]}]}]}]
+            {"op": "ColumnStoreFilter", "inputs": [{"op": "ColumnStoreScan", "table": "customers", "db": "SASDP", "est_table_rows": "1000"}]},
+            *join]}]}]
         return {"kind": "explain", "operators": ops, "missing_histograms": [], "warnings": [], "total_ms": None, "raw": "{}"}
 
     query_history._event = event
@@ -87,13 +92,40 @@ def _offline_compare() -> None:
     history_store.source_id = lambda: "offline:3306"
     history_store.safe_sync = lambda **k: {}
     conn = history_store.connect()
-    for key, ms in (("1:1:1", 2500), ("1:1:2", 1200), ("1:1:3", 1300)):
+    for key, ms in (("1:1:1", 2500), ("1:1:2", 1200), ("1:1:3", 1300), ("1:1:4", 5000), ("1:1:5", 1100)):
         sql = COMPARE_SQL[key]
         conn.execute("INSERT OR REPLACE INTO runs (source, event_key, finished, ms, user, database, ok, rows, shape, sample, stmt)"
                      " VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)", ("offline:3306", key, NOW, ms, "sas", "SASDP",
                                                                  history_store.shape_of(sql), sql, history_store.statement_key(sql, "SASDP")))
     conn.commit()
     conn.close()
+    _fake_assistant()
+
+
+def _fake_assistant() -> None:
+    """The in-app Claude without Claude: the real ask / job / cancel / answer path with ``_run`` faked."""
+    from singlestore_mcp import assistant
+
+    assistant.find_claude = lambda: "fake-claude"
+    assistant.status = lambda: {"available": True, "claude": "fake-claude", "profiles": [], "default_profile": None,
+                                "account": None, "account_label": "Fake"}
+    assistant.warm = lambda *a, **k: False  # no process to start
+
+    def run(claude: str, editor_id: str, prompt: str, deliver: Any) -> None:
+        job = assistant._jobs[editor_id]
+        job.activity = "Reading the plans"
+        slow = "slowly" in prompt.split("\n", 1)[0]
+        deadline = time.time() + (60 if slow else 1.5)
+        while time.time() < deadline and not job.cancelled:
+            time.sleep(0.1)
+        with assistant._lock:
+            assistant._jobs.pop(editor_id, None)
+        if job.cancelled:
+            deliver(editor_id, "Stopped.", "note")
+            return
+        deliver(editor_id, f"Fake analysis of {prompt.count(chr(10) + '## ')} statements; plans differ: "
+                           f"{'yes' if 'Plans differ' in prompt else 'no'}.\n```sql\nSELECT 1\n```", "claude")
+    assistant._run = run
 
 
 def monitor_data(include_internal: bool = False) -> dict[str, Any]:

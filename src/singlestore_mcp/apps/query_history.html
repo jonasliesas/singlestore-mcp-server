@@ -207,8 +207,15 @@
   .qh-pair { padding: 10px 12px; margin-bottom: 12px; border-color: var(--s2-info); }
   .qh-pair h2 { font-size: var(--font-text-md-size, 14px); margin: 0; }
   .qh-pair-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .qh-pair-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
-  @media (max-width: 900px) { .qh-pair-grid { grid-template-columns: minmax(0, 1fr); } }
+  .qh-pair-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .qh-pair-grid.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .qh-pair-grid.n4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .qh-pair-grid.n2, .qh-pair-grid.n3, .qh-pair-grid.n4 { grid-template-columns: minmax(0, 1fr); } }
+  /* The plans side by side; 3-4 trees scroll sideways rather than squeeze. */
+  .qh-pair-plans { display: grid; grid-template-columns: repeat(2, minmax(300px, 1fr)); gap: 10px; overflow-x: auto; }
+  .qh-pair-plans.n3 { grid-template-columns: repeat(3, minmax(300px, 1fr)); }
+  .qh-pair-plans.n4 { grid-template-columns: repeat(4, minmax(300px, 1fr)); }
+  .qh-pair-q { width: 260px !important; }
   .qh-pair-side h3 { font-size: var(--s2-fs-sm, 13px); margin: 8px 0 4px; font-weight: var(--font-weight-semibold, 600); }
   .qh-pair .qh-sql { max-height: 320px; }
   .qh-pair mark { color: inherit; border-radius: 2px; }
@@ -216,7 +223,7 @@
   .qh-pair mark.ins { background: var(--s2-ok-bg, rgba(26, 127, 55, .18)); }
   .qh-pair .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; font-size: var(--s2-fs-xs); }
   .qh-pair .s2-input { width: auto; padding: 3px 7px; font-size: var(--s2-fs-xs); }
-  .qh-pair-stats { width: 100%; max-width: 760px; }
+  .qh-pair-stats { width: 100%; max-width: 1100px; }
   .qh-op.diff { outline: 2px solid var(--s2-info); outline-offset: 1px; }
 </style>
 </head>
@@ -263,8 +270,8 @@ const state = {
     confirmRemove: null, openDetails: {}, pollTimer: null, pollErrors: 0, pollError: null, form: { name: "", seconds: 60, full: false, confirm: false, starting: false, viyaUser: "" },
     sasRuns: [],           // SAS runs being captured in the SQL Editor now (with their top statements so far)
     cmp: { before: "", after: "", data: null, loading: false, error: null } },  // "Compare two tests"
-  picks: [],             // up to two statements picked for "Compare 2": {id, ref, sql, database} (list and Saved)
-  pair: null,            // the comparison of two statements: {picks, loading, error, data, job, runs, timeout}
+  picks: [],             // up to four statements picked for "Compare N": {id, ref, sql, database} (list and Saved)
+  pair: null,            // the comparison of 2-4 statements: {picks, loading, error, data, job, runs, timeout, ask, question}
 };
 try { state.group = localStorage.getItem("qh-group") !== "0"; state.plansOn = localStorage.getItem("qh-plans") === "1"; } catch {}
 
@@ -320,7 +327,7 @@ async function stopAsking(key) {
 }
 
 // Plain text with ``` fenced code blocks.
-function answerBody(text) {
+function answerBody(text, database) {
   const parts = [];
   const re = /```[\w-]*\n?([\s\S]*?)```/g;
   let last = 0, m;
@@ -330,7 +337,7 @@ function answerBody(text) {
     const code = m[1].replace(/\s+$/, "");
     parts.push(h("pre", { class: "s2-pre" }, code), h("button", { class: "s2-btn ghost", onclick: () => copy(code) }, "Copy"),
       /^\s*(--|\/\*|select|with|create|insert|alter|analyze|drop|update|delete|explain|show|set)\b/i.test(code)
-        ? editorButton(code, state.data?.events.find((e) => e.key === state.selected)?.database) : null);
+        ? editorButton(code, database !== undefined ? database : state.data?.events.find((e) => e.key === state.selected)?.database) : null);
     last = re.lastIndex;
   }
   const rest = text.slice(last).trim();
@@ -642,7 +649,7 @@ function renderList() {
       question: "Which of these statements cost the most, what do they have in common, and what should I tune first?" })),
   h("div", { class: "s2-table-wrap qh-list" },
     h("table", { class: "s2-table qh-table" },
-      h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick two statements to compare them (Compare 2)" }, ""), sortHead("finished", "Finished"), sortHead("runs", "Runs", true, "Runs in the list (grouped rows); plan cache rows: every execution"),
+      h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick 2 to 4 statements to compare them (Compare N)" }, ""), sortHead("finished", "Finished"), sortHead("runs", "Runs", true, "Runs in the list (grouped rows); plan cache rows: every execution"),
         sortHead("ms", "Duration", true, "Single runs: duration; groups: average (p95, max); plan cache: average"), h("th", {}, "User"), h("th", {}, "Database"),
         h("th", {}, "Type"), h("th", { title: "Probable origin, guessed from the SQL" }, "Source"), sortHead("rows", "Rows", true), h("th", {}, "Status"), h("th", {}, "Query"))),
       body)),
@@ -1004,7 +1011,7 @@ function opNode(n, scale, profiled) {
   const weight = profiled ? (m.actual_total_time ?? 0) : Math.log10(1 + (num(n.est_rows) ?? num(n.est_table_rows) ?? 0));
   const detail = [...(n.condition ?? []), ...(n.groups ? [`group by ${n.groups.join(", ")}`] : []), ...(n.order ? [`order by ${n.order.join(", ")}`] : [])];
   const box = h("div", { class: `qh-op ${level}${n.diff ? " diff" : ""}`,
-    title: [n.diff ? "Only in this plan (not in the other statement's)" : "", n.query ? `Runs on the leaves: ${n.query}` : ""].filter(Boolean).join(" · ") },
+    title: [n.diff ? "Not in all the compared plans" : "", n.query ? `Runs on the leaves: ${n.query}` : ""].filter(Boolean).join(" · ") },
     h("span", { class: "ic", "aria-hidden": "true" }, opIcon(n.op)),
     h("span", { class: "nm" }, n.subselect ? `${n.op} (subquery)` : n.op),
     n.table ? h("span", { class: "tb" }, `${n.db ? `${n.db}.` : ""}${n.table}${n.alias && n.alias !== n.table ? ` ${n.alias}` : ""}`) : null,
@@ -1768,7 +1775,7 @@ function savedItems() {
     }
   }
   return h("div", { class: "s2-table-wrap", style: { maxHeight: "420px" } }, h("table", { class: "s2-table qh-table" },
-    h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick two statements to compare them (Compare 2); one can be from the Queries list" }, ""),
+    h("thead", {}, h("tr", {}, h("th", { class: "pick", title: "Tick 2 to 4 statements to compare them (Compare N); some can be from the Queries list" }, ""),
       ["Saved", "From", "Database", "SQL"].map((c) => h("th", {}, c)))), body));
 }
 
@@ -1800,6 +1807,7 @@ function renderSaved() {
     h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
     compareCard(),
     (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),
+    savedComparisons(),
     h("h2", { class: "qh-h2", style: { display: "flex", alignItems: "center", gap: "8px" } }, `Saved statements (${(d.items ?? []).length})`, h("span", { style: { flex: "1" } }),
       (d.items ?? []).length ? S2.tableActions({ name: "saved-statements", what: "the saved SingleStore statements (Query History → Saved)",
         get: () => ({ columns: ["Saved", "From", "Database", "Runs", "Avg ms", "SQL"],
@@ -2378,49 +2386,56 @@ function renderCompare() {
   fill(cmpEl, h("section", { class: "s2-card qh-cmp", "aria-label": "Before/after comparison" }, parts));
 }
 
-// ---------------------------------------------------------------- compare two statements (Queries list + Saved)
-// Tick up to two rows (runs, grouped statements, plan cache statements, saved statements); "Compare 2" shows their SQL
-// side by side with the differences marked, their measured figures from the stored history, both plans (EXPLAIN:
-// compiled, not run) with differing operators marked, and, after asking, runs both a few times.
+// ---------------------------------------------------------------- compare 2-4 statements (Queries list + Saved)
+// Tick 2 to 4 rows (runs, grouped statements, plan cache statements, saved statements); "Compare N" shows their SQL
+// side by side with the differences against A marked, their measured figures from the stored history (A the baseline),
+// their plans (EXPLAIN: compiled, not run) with the operators not in all plans marked, and, after asking, runs them a
+// few times in rotation. Ask Claude answers in the card (the in-app Claude; the server rebuilds the comparison itself).
+const MAX_PICKS = 4;
+const NAMES = "ABCD";
 const pairEl = h("div");
 const isPicked = (id) => state.picks.some((p) => p.id === id);
 function pickCell(id, ref, sql, database) {
   const on = isPicked(id);
-  const full = !on && state.picks.length >= 2;
+  const full = !on && state.picks.length >= MAX_PICKS;
   return h("td", { class: "pick", onclick: (e) => e.stopPropagation() },
-    h("input", { type: "checkbox", checked: on, disabled: full, "aria-label": on ? "Picked for Compare 2" : "Pick for Compare 2",
-      title: full ? "Two statements are picked: untick one first" : `Pick for Compare 2 (two statements side by side): ${maskSecrets(String(sql ?? "")).slice(0, 120)}`,
+    h("input", { type: "checkbox", checked: on, disabled: full, "aria-label": on ? "Picked for comparison" : "Pick for comparison",
+      title: full ? `${MAX_PICKS} statements are picked: untick one first` : `Pick to compare (2 to ${MAX_PICKS} statements side by side): ${maskSecrets(String(sql ?? "")).slice(0, 120)}`,
       onchange: (e) => togglePick(id, { ref, sql: String(sql ?? ""), database: database ?? null }, e.target.checked) }));
 }
 function togglePick(id, entry, on) {
   state.picks = state.picks.filter((p) => p.id !== id);
-  if (on && state.picks.length < 2) state.picks.push({ id, ...entry });
+  if (on && state.picks.length < MAX_PICKS) state.picks.push({ id, ...entry });
   renderPair();
   if (state.tab === "saved") renderSaved(); else if (state.tab === "queries") renderList();
 }
 
 function pickTray() {
   if (!state.picks.length) return null;
-  const two = state.picks.length === 2;
+  const n = state.picks.length, ready = n >= 2;
   return h("div", { class: "s2-card qh-tray", role: "group", "aria-label": "Statements picked for comparison" },
     h("strong", {}, "Compare"),
     state.picks.map((p, i) => h("span", { class: "qh-shape-chip", title: maskSecrets(p.sql) },
-      h("span", {}, `${"AB"[i]}: ${maskSecrets(p.sql).slice(0, 70)}`),
-      h("button", { "aria-label": `Unpick ${"AB"[i]}`, onclick: () => togglePick(p.id, null, false) }, "✕"))),
-    h("button", { class: "s2-btn primary", disabled: !two, title: two ? "Show the two statements side by side" : "Tick one more statement (here or in ★ Saved)",
-      onclick: openPair }, "Compare 2"),
-    two ? null : h("span", { class: "s2-small s2-faint" }, "Tick one more row (here or in the ★ Saved tab)."),
+      h("span", {}, `${NAMES[i]}: ${maskSecrets(p.sql).slice(0, 70)}`),
+      h("button", { "aria-label": `Unpick ${NAMES[i]}`, onclick: () => togglePick(p.id, null, false) }, "✕"))),
+    h("button", { class: "s2-btn primary", disabled: !ready, title: ready ? `Show the ${n} statements side by side (A is the baseline)` : "Tick one more statement (here or in ★ Saved)",
+      onclick: () => openPair() }, `Compare ${Math.max(2, n)}`),
+    ready ? (n < MAX_PICKS ? h("span", { class: "s2-small s2-faint" }, `Up to ${MAX_PICKS} statements.`) : null)
+      : h("span", { class: "s2-small s2-faint" }, "Tick one more row (here or in the ★ Saved tab)."),
     h("button", { class: "s2-btn ghost", onclick: () => { state.picks = []; renderPair(); if (state.tab === "saved") renderSaved(); else renderList(); } }, "Clear"));
 }
 
-async function openPair() {
-  if (state.picks.length !== 2) return;
+const pairRefs = (pair) => pair.picks.map((p) => p.ref);
+// ``extra.savedRun``: a saved comparison's Run all (Compare again: this run's medians are compared with it).
+async function openPair(extra = {}) {
+  if (state.picks.length < 2) return;
   if (state.pair?.job?.state === "running") { S2.toast("Stop the running comparison first", "err"); return; }
-  const pair = { picks: [...state.picks], loading: true, error: null, data: null, job: null, runs: 3, timeout: 120 };
+  const pair = { picks: [...state.picks], loading: true, error: null, data: null, job: null, runs: 3, timeout: 120, ask: null, question: "",
+    saved: null, saving: null, savedRun: extra.savedRun ?? null };
   state.pair = pair;
   renderPair();
   try {
-    pair.data = await S2.callTool("query_history_compare_two", { a: pair.picks[0].ref, b: pair.picks[1].ref });
+    pair.data = await S2.callTool("query_history_compare_statements", { refs: pairRefs(pair) });
   } catch (err) { pair.error = err; }
   pair.loading = false;
   if (state.pair === pair) renderPair();
@@ -2462,23 +2477,35 @@ function sqlDiff(a, b) {
   const out = (lines, mk) => lines.map((x, k) => [x + (k < lines.length - 1 ? "\n" : ""), mk[k]]);
   return { a: out(la, lm[0]), b: out(lb, lm[1]), changed: lm[0].filter(Boolean).length + lm[1].filter(Boolean).length, unit: "lines" };
 }
+// Each of B, C, D against A; A's own marks: what isn't in one of the others (when all were diffed word by word).
+function sqlDiffs(texts) {
+  const diffs = texts.slice(1).map((t) => sqlDiff(texts[0], t));
+  let a = [[texts[0], false]];
+  if (diffs.length === 1) a = diffs[0].a;
+  else if (diffs.every((d) => d.unit === "words")) a = diffs[0].a.map(([t], k) => [t, diffs.some((d) => d.a[k][1])]);
+  return { a, others: diffs };
+}
 const diffPre = (parts, cls) => h("pre", { class: "s2-pre qh-sql" }, parts.map(([t, on]) => (on ? h("mark", { class: cls }, t) : t)));
 
 const median = (xs) => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); const k = v.length >> 1; return v.length % 2 ? v[k] : (v[k - 1] + v[k]) / 2; };
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-const pctOf = (a, b) => (a ? Math.round(((b - a) / a) * 1000) / 10 : null);
+const pctOf = (a, b) => (a && b != null ? Math.round(((b - a) / a) * 1000) / 10 : null);
+// Run all's results per statement (A first): the runs, median, average and the change against A.
 function pairRunFigures(job) {
   const q = job?.queries?.[0];
-  if (!q) return null;
-  const msA = q.old.filter((r) => r.ms != null).map((r) => r.ms), msB = q.new.filter((r) => r.ms != null).map((r) => r.ms);
-  const medA = median(msA), medB = median(msB), avgA = mean(msA), avgB = mean(msB);
-  return { q, msA, msB, medA, medB, avgA, avgB, medPct: medA != null && medB != null ? pctOf(medA, medB) : null, avgPct: avgA != null && avgB != null ? pctOf(avgA, avgB) : null };
+  if (!q?.sides) return null;
+  const sides = q.sides.map((s) => {
+    const ms = (q[s.key] ?? []).filter((r) => r.ms != null).map((r) => r.ms);
+    return { ...s, runs: q[s.key] ?? [], ms, med: median(ms), avg: mean(ms) };
+  });
+  sides.forEach((s, i) => { s.medPct = i ? pctOf(sides[0].med, s.med) : null; s.avgPct = i ? pctOf(sides[0].avg, s.avg) : null; });
+  return { q, sides };
 }
 
 async function startPairRun() {
   const pair = state.pair;
   try {
-    pair.job = await S2.callTool("query_history_compare_two_start", { a: pair.picks[0].ref, b: pair.picks[1].ref, runs: pair.runs, timeout_s: pair.timeout });
+    pair.job = await S2.callTool("query_history_compare_statements_start", { refs: pairRefs(pair), runs: pair.runs, timeout_s: pair.timeout });
   } catch (err) { S2.toast(String(err.message ?? err), "err"); return; }
   renderPair();
   pollPair(pair);
@@ -2493,44 +2520,219 @@ async function pollPair(pair) {
   }
 }
 
+// Ask Claude in the app: the server rebuilds the comparison from the picks (and adds Run all's results), so the
+// question works in the desktop window and the browser. Only without Claude Code does it go to the Claude chat.
+async function askCompare(pair) {
+  const info = await assistantInfo();
+  if (!info.available) {
+    if (!S2.inBrowserView() && pair.data && await S2.sendPrompt(pairPrompt(pair.data, pair), { quiet: true })) {
+      S2.toast("Sent to the Claude chat", "ok");
+      return;
+    }
+    pair.ask = { error: `Claude isn't available here: ${info.reason}` };
+    renderPair();
+    return;
+  }
+  pair.ask = { running: true, job: null, key: null };
+  renderPair();
+  try {
+    const r = await S2.callTool("query_history_ask_compare", { refs: pairRefs(pair), question: pair.question.trim() || null,
+      job_id: pair.job && pair.job.state !== "running" ? pair.job.id : null });
+    pair.ask.key = r.key;
+  } catch (err) {
+    pair.ask = { error: err.message };
+    renderPair();
+    return;
+  }
+  renderPair();
+  const poll = async () => {
+    const c = pair.ask;
+    if (!c?.running || state.pair !== pair) return;
+    try {
+      const r = await S2.callTool("query_history_answer", { key: c.key });
+      if (pair.ask !== c) return;  // stopped meanwhile
+      if (r.answer) pair.ask = { answer: r.answer };
+      else { c.job = r.job; setTimeout(poll, 1000); }
+    } catch (err) { if (pair.ask === c) pair.ask = { error: err.message }; }
+    if (state.pair === pair) renderPair();
+  };
+  setTimeout(poll, 1200);
+}
+async function stopCompareAsk(pair) {
+  const key = pair.ask?.key;
+  pair.ask = { answer: { text: "Stopped.", kind: "note" } };
+  renderPair();
+  if (key) { try { await S2.callTool("query_history_ask_cancel", { key }); } catch {} }
+}
+function compareAskBox(pair) {
+  const c = pair.ask;
+  if (!c) return null;
+  const database = pair.data?.sides?.[0]?.database;
+  if (c.running) {
+    const j = c.job;
+    return h("div", { class: "qh-claude", "aria-label": "Claude's answer about the comparison" },
+      h("div", { class: "who" }, h("span", { class: "s2-spinner" }),
+        ` Claude · ${j ? `${j.activity}${j.seconds >= 5 ? ` · ${j.seconds}s` : ""}` : "Starting…"} `,
+        c.key ? h("button", { class: "s2-btn ghost", onclick: () => stopCompareAsk(pair) }, "Stop") : null),
+      j?.partial ? answerBody(j.partial, database) : h("div", { class: "txt s2-faint" },
+        "Claude reads the statements, their figures and plans (and Run all's times, if any), and may run a few read-only checks. This usually takes 30–120 seconds."));
+  }
+  if (c.error) return h("div", { class: "s2-error", style: { marginTop: "10px" } }, c.error);
+  const a = c.answer;
+  return h("div", { class: "qh-claude", "aria-label": "Claude's answer about the comparison" },
+    h("div", { class: "who" }, a.kind === "claude" ? "Claude" : a.kind === "error" ? "Couldn't answer" : "Note"),
+    answerBody(a.text, database));
+}
+
+// Only for the Claude chat (no Claude Code here): the in-app question's prompt is built on the server.
 function pairPrompt(d, pair) {
-  const side = (s, n) => `${n} (database ${s.database ?? "none"}, from ${s.label}):\n\`\`\`sql\n${maskSecrets(s.sql).slice(0, 6000)}\n\`\`\``;
   const st = (s) => (s.stats ? `${s.stats.runs} stored runs, avg ${secs(s.stats.avg_ms)}, p95 ${secs(s.stats.p95_ms)}, max ${secs(s.stats.max_ms)}, ${s.stats.failed} failed` : "no stored runs");
   const pd = d.plan_diff;
-  const plans = pd ? (pd.same ? "Both plans have the same operators." : `Operators only in A's plan: ${pd.only_a.join(", ") || "none"}. Only in B's: ${pd.only_b.join(", ") || "none"}.`)
-    : ["a", "b"].map((k) => (d[k].plan.error ? `${k.toUpperCase()}: no plan (${d[k].plan.error})` : null)).filter(Boolean).join(" ");
+  const plans = pd ? (pd.same ? "All plans have the same operators."
+    : d.sides.map((s, i) => `${s.name}: ${pd.extra[i] == null ? "no plan" : pd.extra[i].join(", ") || "none"}`).join("; "))
+    : d.sides.filter((s) => s.plan.error).map((s) => `${s.name}: no plan (${s.plan.error})`).join(" ");
   const f = pairRunFigures(pair.job);
-  const ran = f && (f.msA.length || f.msB.length) ? `\nRun both (${pair.job.runs}× each, alternating, wrapped in COUNT(*)): A median ${f.medA != null ? secs(f.medA) : "–"}, B median ${f.medB != null ? secs(f.medB) : "–"} (${cmpPct(f.medPct)}).` : "";
-  return `In SAS SpeedyStore Studio's Query History I'm comparing two SingleStore statements.\n\n${side(d.a, "A")}\n\n${side(d.b, "B")}\n\n` +
-    `Measured (Query History, stored runs): A: ${st(d.a)}. B: ${st(d.b)}.\nPlans (EXPLAIN): ${plans}${ran}\n\n` +
-    "What is the difference between them, which one should be faster and why, and what would you change?";
+  const ran = f && f.sides.some((s) => s.ms.length) ? `\nRun all (${pair.job.runs}× each, in rotation, wrapped in COUNT(*)): ${f.sides.map((s) => `${s.label} median ${s.med != null ? secs(s.med) : "–"}${s.medPct != null ? ` (${cmpPct(s.medPct)})` : ""}`).join(", ")}.` : "";
+  return `In SAS SpeedyStore Studio's Query History I'm comparing ${d.sides.length} SingleStore statements (A is the baseline).\n\n` +
+    d.sides.map((s) => `${s.name} (database ${s.database ?? "none"}, from ${s.label}; ${st(s)}):\n\`\`\`sql\n${maskSecrets(s.sql).slice(0, 4000)}\n\`\`\``).join("\n\n") +
+    `\n\nOperators not in all plans (EXPLAIN): ${plans}${ran}\n\n` +
+    (pair.question.trim() || "Why do they differ in speed and resources, what in the plans explains it, which one should I use, and how can the best one be made faster?");
+}
+
+// The measured figures as rows: label, the raw value per statement (for CSV), the change against A per statement
+// (coloured when lower is better).
+function pairStatRows(d) {
+  const st = d.sides.map((s) => s.stats ?? {}), pc = d.sides.map((s) => s.plan_cache ?? {}), ch = d.change ?? [];
+  const list = (x) => (x?.length ? x.join(", ") : null);
+  const pct = (k) => d.sides.map((_, i) => (i ? ch[i]?.[k] ?? null : null));
+  return [
+    { label: "Runs (stored history)", v: st.map((x) => x.runs), f: fmt.number, pct: pct("runs") },
+    { label: "Average", v: st.map((x) => x.avg_ms), f: secs, pct: pct("avg_ms"), timing: true },
+    { label: "p95", v: st.map((x) => x.p95_ms), f: secs, pct: pct("p95_ms"), timing: true },
+    { label: "Max", v: st.map((x) => x.max_ms), f: secs, pct: pct("max_ms"), timing: true },
+    { label: "Rows (all runs)", v: st.map((x) => x.rows), f: fmt.number, pct: pct("rows") },
+    { label: "Failed", v: st.map((x) => x.failed), f: fmt.number, pct: null },
+    { label: "Database", v: d.sides.map((s, i) => list(st[i].databases) ?? s.database), f: String, pct: null },
+    { label: "Users", v: st.map((x) => list(x.users)), f: String, pct: null },
+    { label: "Last run", v: st.map((x) => x.last), f: when, pct: null },
+    { label: "Plan cache executions", v: pc.map((x) => x.runs), f: fmt.number, pct: null },
+    { label: "Plan cache average", v: pc.map((x) => x.avg_ms), f: secs, pct: pct("plan_avg_ms"), timing: true },
+  ];
 }
 
 function pairCsv(d, f) {
   const q = (v) => { const x = v == null ? "" : String(v); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
-  const rows = pairStatRows(d).map((r) => [r.label, r.a, r.b, r.pct]);
-  if (f) rows.push(["Run both: median ms", f.medA, f.medB, f.medPct], ["Run both: avg ms", f.avgA, f.avgB, f.avgPct]);
-  rows.push(["Database", d.a.database, d.b.database, null], ["SQL", maskSecrets(d.a.sql), maskSecrets(d.b.sql), null]);
-  return "﻿" + ["metric,a,b,b_vs_a_pct", ...rows.map((r) => r.map(q).join(","))].join("\r\n") + "\r\n";
+  const names = d.sides.map((s) => s.name);
+  const head = ["metric", ...names.flatMap((n, i) => (i ? [n.toLowerCase(), `${n.toLowerCase()}_vs_a_pct`] : [n.toLowerCase()]))];
+  const row = (label, vals, pcts) => [label, ...vals.flatMap((v, i) => (i ? [v, pcts?.[i] ?? null] : [v]))];
+  const rows = pairStatRows(d).map((r) => row(r.label, r.v, r.pct));
+  if (f) {
+    rows.push(row("Run all: median ms", f.sides.map((s) => s.med), f.sides.map((s) => s.medPct)),
+      row("Run all: avg ms", f.sides.map((s) => s.avg), f.sides.map((s) => s.avgPct)));
+  }
+  rows.push(row("Database", d.sides.map((s) => s.database)), row("SQL", d.sides.map((s) => maskSecrets(s.sql))));
+  return "﻿" + [head.join(","), ...rows.map((r) => r.map(q).join(","))].join("\r\n") + "\r\n";
 }
 
-// The measured figures as rows: label, raw A / B (for CSV), shown A / B, change in % (coloured when lower is better).
-function pairStatRows(d) {
-  const a = d.a.stats ?? {}, b = d.b.stats ?? {}, pa = d.a.plan_cache ?? {}, pb = d.b.plan_cache ?? {}, ch = d.change ?? {};
-  const list = (x) => (x?.length ? x.join(", ") : null);
-  return [
-    { label: "Runs (stored history)", a: a.runs, b: b.runs, f: fmt.number, pct: ch.runs },
-    { label: "Average", a: a.avg_ms, b: b.avg_ms, f: secs, pct: ch.avg_ms, timing: true },
-    { label: "p95", a: a.p95_ms, b: b.p95_ms, f: secs, pct: ch.p95_ms, timing: true },
-    { label: "Max", a: a.max_ms, b: b.max_ms, f: secs, pct: ch.max_ms, timing: true },
-    { label: "Rows (all runs)", a: a.rows, b: b.rows, f: fmt.number, pct: ch.rows },
-    { label: "Failed", a: a.failed, b: b.failed, f: fmt.number, pct: null },
-    { label: "Database", a: list(a.databases) ?? d.a.database, b: list(b.databases) ?? d.b.database, f: String, pct: null },
-    { label: "Users", a: list(a.users), b: list(b.users), f: String, pct: null },
-    { label: "Last run", a: a.last, b: b.last, f: when, pct: null },
-    { label: "Plan cache executions", a: pa.runs, b: pb.runs, f: fmt.number, pct: null },
-    { label: "Plan cache average", a: pa.avg_ms, b: pb.avg_ms, f: secs, pct: ch.plan_avg_ms, timing: true },
-  ];
+// ---- saved comparisons: Save comparison (a name, then the server keeps the statements, figures, runs and answer),
+// the Saved tab's list (Open: the snapshot; Compare again: fresh, against the saved run; Rename; Delete).
+const pad2 = (x) => String(x).padStart(2, "0");
+function defaultCompareName(d) {
+  const t = new Date();
+  return `${d.sides.map((s) => s.name).join(" vs ")} · ${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
+}
+function saveRow(pair) {
+  const sv = pair.saving;
+  if (!sv) return null;
+  const save = async () => {
+    if (sv.busy) return;
+    sv.busy = true;
+    renderPair();
+    try {
+      const r = await S2.callTool("query_history_comparison_save", { refs: pairRefs(pair), name: sv.name.trim(), question: pair.question.trim() || null,
+        job_id: pair.job && pair.job.state !== "running" ? pair.job.id : null });
+      pair.saving = null;
+      S2.toast(`Saved «${r.comparison.name}» (★ Saved → Saved comparisons)`, "ok");
+      if (state.savedTab.data) { state.savedTab.data.comparisons = r.comparisons; renderSaved(); }
+    } catch (err) { sv.busy = false; S2.toast(`Couldn't save: ${err.message ?? err}`, "err"); }
+    renderPair();
+  };
+  return h("div", { class: "row", role: "group", "aria-label": "Save the comparison" },
+    "Name", h("input", { class: "s2-input qh-pair-q", type: "text", value: sv.name, "data-keep": "pair-save-name", disabled: sv.busy, "aria-label": "Name of the saved comparison",
+      oninput: (e) => { sv.name = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") { pair.saving = null; renderPair(); } } }),
+    h("button", { class: "s2-btn primary", disabled: sv.busy, onclick: save }, sv.busy ? "Saving…" : "Save"),
+    h("button", { class: "s2-btn ghost", disabled: sv.busy, onclick: () => { pair.saving = null; renderPair(); } }, "Cancel"),
+    h("span", { class: "s2-small s2-faint" }, "Keeps the statements (full SQL), the figures and plans, Run all's times and Claude's answer, if any."));
+}
+// Compare again: this run against the saved comparison's run (median per statement).
+function savedRunLine(saved, f) {
+  const sf = pairRunFigures(saved);
+  if (!sf || !sf.sides.some((s) => s.med != null)) return h("div", { class: "s2-small s2-faint" }, "The saved comparison wasn't run, so there's no saved run to compare with.");
+  const now = f ? Object.fromEntries(f.sides.map((s) => [s.key, s])) : {};
+  return h("div", { class: "s2-small", "aria-label": "Against the saved run" }, h("strong", {}, "Saved run: "),
+    sf.sides.map((s) => {
+      const cur = now[s.key]?.med;
+      const pct = cur != null && s.med != null ? pctOf(s.med, cur) : null;
+      return h("span", { style: { marginRight: "10px" } }, `${s.label} median ${s.med != null ? secs(s.med) : "–"}`,
+        pct != null ? h("span", { class: cmpCls(pct) }, ` (this run ${cmpPct(pct)})`) : null);
+    }),
+    f ? null : h("span", { class: "s2-faint" }, " · Run all to compare this run with it."));
+}
+const cmpPicks = (c) => c.statements.map((st, i) => ({ id: `cmp:${c.id}:${i}`, ref: { comparison: c.id, n: i }, sql: st.sql, database: st.database ?? null }));
+async function loadComparison(id) {
+  try { return await S2.callTool("query_history_comparison", { id }); }
+  catch (err) { S2.toast(String(err.message ?? err), "err"); return null; }
+}
+async function openSavedComparison(id) {
+  if (state.pair?.job?.state === "running") { S2.toast("Stop the running comparison first", "err"); return; }
+  const c = await loadComparison(id);
+  if (!c) return;
+  state.pair = { picks: cmpPicks(c), loading: false, error: c.data ? null : new Error("This comparison was saved without its figures."), data: c.data, job: c.job,
+    runs: c.job?.runs ?? 3, timeout: c.job?.timeout_s ?? 120, ask: c.answer ? { answer: c.answer } : null, question: c.question ?? "",
+    saved: { id: c.id, name: c.name, created: c.created }, saving: null, savedRun: null };
+  renderPair();
+  pairEl.scrollIntoView?.({ block: "start" });
+}
+async function compareAgain(id) {
+  if (state.pair?.job?.state === "running") { S2.toast("Stop the running comparison first", "err"); return; }
+  const c = await loadComparison(id);
+  if (!c) return;
+  state.picks = cmpPicks(c);
+  if (state.tab === "saved") renderSaved(); else if (state.tab === "queries") renderList();
+  await openPair({ savedRun: c.job?.done_runs ? c.job : null });
+  pairEl.scrollIntoView?.({ block: "start" });
+}
+
+function savedComparisons() {
+  const s = state.savedTab;
+  const list = s.data?.comparisons ?? [];
+  const setList = (r) => { s.data.comparisons = r.comparisons; renderSaved(); };
+  const rows = list.map((c) => {
+    const ren = s.renameCmp?.id === c.id ? s.renameCmp : null;
+    const rename = async () => {
+      try { setList(await S2.callTool("query_history_comparison_rename", { id: c.id, name: ren.name })); s.renameCmp = null; renderSaved(); }
+      catch (err) { S2.toast(String(err.message ?? err), "err"); }
+    };
+    return h("tr", {},
+      h("td", {}, ren ? h("input", { class: "s2-input", type: "text", value: ren.name, "aria-label": "New name", style: { width: "260px" },
+        oninput: (e) => { ren.name = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") rename(); if (e.key === "Escape") { s.renameCmp = null; renderSaved(); } } })
+        : h("span", { title: c.previews.map((p, i) => `${c.names[i]}: ${maskSecrets(p)}`).join("\n") }, c.name)),
+      h("td", { class: "num" }, String(c.statement_count)),
+      h("td", {}, localWhen(c.created)),
+      h("td", {}, [c.has_runs ? "runs" : null, c.has_answer ? "Claude's answer" : null].filter(Boolean).join(", ") || "–"),
+      h("td", { style: { whiteSpace: "nowrap" } }, ren ? [h("button", { class: "s2-btn primary", onclick: rename }, "Save"), h("button", { class: "s2-btn ghost", onclick: () => { s.renameCmp = null; renderSaved(); } }, "Cancel")] : [
+        h("button", { class: "s2-btn", title: "The comparison as it was saved (figures, plans, runs, answer)", onclick: () => openSavedComparison(c.id) }, "Open"),
+        h("button", { class: "s2-btn", title: "Fresh figures and plans of the saved statements; Run all compares with the saved run", onclick: () => compareAgain(c.id) }, "Compare again"),
+        h("button", { class: "s2-btn ghost", onclick: () => { s.renameCmp = { id: c.id, name: c.name }; renderSaved(); } }, "Rename"),
+        h("button", { class: "s2-btn ghost", "aria-label": `Delete «${c.name}»`, onclick: async () => {
+          if (!(await S2.confirmDanger({ title: `Delete «${c.name}»?`, detail: "The saved comparison (its statements, figures, runs and answer) is deleted. The statements stay in the history and ★ Saved.", confirmLabel: "Delete" }))) return;
+          try { setList(await S2.callTool("query_history_comparison_delete", { id: c.id })); } catch (err) { S2.toast(String(err.message ?? err), "err"); }
+        } }, "Delete")]));
+  });
+  return [h("h2", { class: "qh-h2" }, `Saved comparisons (${list.length})`),
+    list.length ? h("div", { class: "s2-table-wrap", style: { maxHeight: "320px" } }, h("table", { class: "s2-table qh-table", "aria-label": "Saved comparisons" },
+      h("thead", {}, h("tr", {}, ["Name", "Statements", "Saved", "Has", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))
+      : h("div", { class: "s2-empty" }, "No saved comparisons yet: tick 2 to 4 statements, Compare, then Save comparison.")];
 }
 
 function pairCard() {
@@ -2538,92 +2740,125 @@ function pairCard() {
   const d = pair.data;
   const job = pair.job, running = job?.state === "running";
   const f = pairRunFigures(job);
-  const head = h("div", { class: "qh-pair-head" }, h("h2", {}, "Compare two statements"), h("span", { class: "s2-spacer" }),
-    d ? S2.askClaudeButton({ title: "Ask Claude about the two statements (both SQL texts, the figures and the plan differences go to the chat)",
-      onclick: () => S2.sendPrompt(pairPrompt(d, pair)) }) : null,
-    d ? h("button", { class: "s2-btn", title: "The figures as CSV (A, B, change in %) with both SQL texts",
-      onclick: () => S2.download("compare-two-statements.csv", pairCsv(d, f), "text/csv") }, "Export CSV") : null,
+  const n = d?.sides?.length ?? pair.picks.length;
+  const title = `Compare ${n} statements`;
+  const asking = pair.ask?.running;
+  const snap = pair.saved;
+  const head = h("div", { class: "qh-pair-head" }, h("h2", {}, title),
+    snap ? h("span", { class: "s2-badge plain", title: `Saved comparison «${snap.name}»: the figures, plans, runs and answer as they were` }, `saved ${localWhen(snap.created)}`) : null,
+    h("span", { class: "s2-spacer" }),
+    snap ? h("button", { class: "s2-btn primary", title: "Fresh figures, plans and runs of the saved statements (the saved run is kept to compare with)",
+      onclick: () => compareAgain(snap.id) }, "Compare again") : null,
+    d && !snap ? h("input", { class: "s2-input qh-pair-q", type: "text", value: pair.question, "data-keep": "pair-question", disabled: asking,
+      placeholder: "Your question for Claude (optional)", "aria-label": "Question for Claude about the comparison",
+      title: "Optional. Without a question Claude gives a deep analysis: why they differ, what in the plans explains it, which to use and how to make it faster",
+      oninput: (e) => { pair.question = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter" && !asking) askCompare(pair); } }) : null,
+    d && !snap ? S2.askClaudeButton({ disabled: asking, title: "Ask Claude: Claude looks at all the statements, their figures, plans and run times (read-only) and answers here",
+      onclick: () => askCompare(pair) }) : null,
+    d && !snap ? h("button", { class: "s2-btn", disabled: running || Boolean(pair.saving), title: running ? "Wait for Run all to finish" : "Keep this comparison in ★ Saved (statements, figures, plans, runs and Claude's answer)",
+      onclick: () => { pair.saving = { name: defaultCompareName(d), busy: false }; renderPair(); } }, "Save comparison") : null,
+    d ? h("button", { class: "s2-btn", title: "The figures as CSV (every statement, change against A in %) with all SQL texts",
+      onclick: () => S2.download("compare-statements.csv", pairCsv(d, f), "text/csv") }, "Export CSV") : null,
     h("button", { class: "s2-btn ghost", "aria-label": "Close the comparison", disabled: running, title: running ? "Stop the runs first" : "Close",
       onclick: () => { state.pair = null; renderPair(); } }, "✕"));
-  if (pair.loading) return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head,
-    h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading both statements, their history and their plans…"));
-  if (!d) return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head, pair.error ? S2.errorBox(pair.error) : null);
-  const diff = sqlDiff(maskSecrets(d.a.sql), maskSecrets(d.b.sql));
-  const sideHead = (s, n) => h("h3", {}, `${n} · ${s.database ?? "no database"} · ${s.label}`,
+  if (pair.loading) return h("section", { class: "s2-card qh-pair", "aria-label": title }, head,
+    h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading the statements, their history and their plans…"));
+  if (!d) return h("section", { class: "s2-card qh-pair", "aria-label": title }, head, pair.error ? S2.errorBox(pair.error) : null);
+  const sides = d.sides;
+  const cols = `n${sides.length}`;
+  const diffs = sqlDiffs(sides.map((s) => maskSecrets(s.sql)));
+  const changed = diffs.others.map((x) => x.changed);
+  const sideHead = (s) => h("h3", {}, `${s.name} · ${s.database ?? "no database"} · ${s.label}`,
     s.origin ? h("span", { class: "s2-badge plain", style: { marginLeft: "6px" } }, s.origin) : null,
     s.sql_cut ? h("span", { class: "s2-small s2-faint" }, " (cut: long statement)") : null);
   const sqlBlock = h("section", { "aria-label": "SQL difference" },
-    h("div", { class: "s2-small s2-faint", style: { margin: "6px 0 0" } }, d.same_statement ? "Both are the same statement (only literal values differ, if anything). "
-      : "", diff.changed == null ? "Too long to mark the differences." : diff.changed === 0 ? "The SQL texts are the same (ignoring case and spacing)."
-      : `Marked: ${fmt.number(diff.changed)} ${diff.unit} that differ (red only in A, green only in B).`),
-    h("div", { class: "qh-pair-grid" },
-      h("div", { class: "qh-pair-side" }, sideHead(d.a, "A"), diffPre(diff.a, "del")),
-      h("div", { class: "qh-pair-side" }, sideHead(d.b, "B"), diffPre(diff.b, "ins"))));
+    h("div", { class: "s2-small s2-faint", style: { margin: "6px 0 0" } }, d.same_statement ? "All are the same statement (only literal values differ, if anything). " : "",
+      changed.some((c) => c == null) ? "Too long to mark all the differences. "
+        : changed.every((c) => c === 0) ? "The SQL texts are the same (ignoring case and spacing)."
+        : `Marked against A: ${sides.slice(1).map((s, i) => `${s.name} ${fmt.number(changed[i])} ${diffs.others[i].unit}`).join(", ")} that differ (red: in A but not in ${sides.length === 2 ? "B" : "one of the others"}; green: not in A).`),
+    h("div", { class: `qh-pair-grid ${cols}` },
+      h("div", { class: "qh-pair-side" }, sideHead(sides[0]), diffPre(diffs.a, "del")),
+      sides.slice(1).map((s, i) => h("div", { class: "qh-pair-side" }, sideHead(s), diffPre(diffs.others[i].b, "ins")))));
   const statRows = pairStatRows(d);
   const shown = (r, v) => (v == null || v === "" ? "–" : r.f(v));
+  const vsHead = (s) => h("th", { class: "num", title: `(${s.name} − A) / A. Timings in green: at least 5% faster; red: at least 5% slower` }, `${s.name} vs A`);
+  const figuresHead = h("tr", {}, h("th", {}, ""), sides.map((s, i) => [h("th", { class: "num" }, s.name), i ? vsHead(s) : null]));
   const stats = h("section", { "aria-label": "Measured figures" },
     h("h3", { class: "qh-h3" }, "Measured (stored query history)"),
-    !d.a.stats && !d.b.stats ? h("div", { class: "s2-small s2-faint" }, "Neither statement has runs in the stored history (only runs the trace kept, ≥ its threshold, are stored).") : null,
-    h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Figures of A and B" },
-      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", { class: "num" }, "A"), h("th", { class: "num" }, "B"), h("th", { class: "num", title: "(B − A) / A. Timings in green: at least 5% faster; red: at least 5% slower" }, "B vs A"))),
-      h("tbody", {}, statRows.map((r) => h("tr", {}, h("td", {}, r.label), h("td", { class: "num" }, shown(r, r.a)), h("td", { class: "num" }, shown(r, r.b)),
-        h("td", { class: `num ${r.timing ? cmpCls(r.pct) : ""}` }, r.pct == null ? "" : cmpPct(r.pct))))))));
+    sides.every((s) => !s.stats) ? h("div", { class: "s2-small s2-faint" }, "None of the statements has runs in the stored history (only runs the trace kept, ≥ its threshold, are stored).") : null,
+    h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Figures of the statements" },
+      h("thead", {}, figuresHead),
+      h("tbody", {}, statRows.map((r) => h("tr", {}, h("td", {}, r.label),
+        sides.map((_, i) => [h("td", { class: "num" }, shown(r, r.v[i])),
+          i ? h("td", { class: `num ${r.timing ? cmpCls(r.pct?.[i]) : ""}` }, r.pct?.[i] == null ? "" : cmpPct(r.pct[i])) : null])))))));
   const pd = d.plan_diff;
-  const planSide = (s, n) => h("div", { class: "qh-pair-side" }, h("h3", {}, `Plan ${n}`),
+  const planSide = (s, i) => h("div", { class: "qh-pair-side" }, h("h3", {}, `Plan ${s.name}`),
+    pd && pd.extra[i]?.length ? h("div", { class: "s2-small", style: { marginBottom: "4px" } }, `Not in all plans: ${pd.extra[i].join(", ")}`) : null,
     s.plan.tree ? planTree(s.plan.tree) : h("div", { class: "s2-small s2-faint" }, s.plan.error ?? "No plan."));
   const plans = h("section", { "aria-label": "Plans" },
     h("h3", { class: "qh-h3" }, "Plans (EXPLAIN: compiled, not run)"),
-    pd ? h("div", { class: "s2-small", style: { marginBottom: "4px" } }, pd.same ? "Both plans have the same operators."
-      : [`Outlined: operators only in one plan. Only in A: ${pd.only_a.join(", ") || "none"}. `, `Only in B: ${pd.only_b.join(", ") || "none"}.`]) : null,
-    h("div", { class: "qh-pair-grid" }, planSide(d.a, "A"), planSide(d.b, "B")));
-  const why = [d.a.run_why_not ? `A: ${d.a.run_why_not}` : null, d.b.run_why_not ? `B: ${d.b.run_why_not}` : null].filter(Boolean).join(" ");
-  const runParts = [h("h3", { class: "qh-h3" }, "Run both"),
+    pd ? h("div", { class: "s2-small", style: { marginBottom: "4px" } }, pd.same ? "All plans have the same operators."
+      : `Outlined: operators not in all plans. ${sides.map((s, i) => `${s.name}: ${pd.extra[i] == null ? "no plan" : pd.extra[i].join(", ") || "none"}.`).join(" ")}`) : null,
+    h("div", { class: `qh-pair-plans ${cols}` }, sides.map(planSide)));
+  const why = sides.filter((s) => s.run_why_not).map((s) => `${s.name}: ${s.run_why_not}`).join(" ");
+  const total = sides.length * pair.runs;
+  const runParts = [h("h3", { class: "qh-h3" }, "Run all"),
     h("div", { class: "row" },
-      "Runs each", h("input", { class: "s2-input", type: "number", min: "1", max: "10", value: pair.runs, style: { width: "56px" }, "aria-label": "Runs each", disabled: running,
+      "Runs each", h("input", { class: "s2-input", type: "number", min: "1", max: "10", value: pair.runs, style: { width: "56px" }, "aria-label": "Runs each", disabled: running || Boolean(snap),
         onchange: (e) => { pair.runs = Math.max(1, Math.min(10, Number(e.target.value) || 3)); renderPair(); } }),
-      "Timeout per run", h("input", { class: "s2-input", type: "number", min: "5", value: pair.timeout, style: { width: "64px" }, "aria-label": "Timeout per run in seconds", disabled: running,
+      "Timeout per run", h("input", { class: "s2-input", type: "number", min: "5", value: pair.timeout, style: { width: "64px" }, "aria-label": "Timeout per run in seconds", disabled: running || Boolean(snap),
         onchange: (e) => { pair.timeout = Math.max(5, Number(e.target.value) || 120); } }), "s",
-      running ? h("button", { class: "s2-btn danger", disabled: job.cancelling, onclick: async () => {
+      snap ? h("span", { class: "s2-small s2-muted" }, job ? "The runs as saved. Compare again to run the statements anew." : "Not run before it was saved. Compare again to run the statements.")
+      : running ? h("button", { class: "s2-btn danger", disabled: job.cancelling, onclick: async () => {
         if (!(await S2.confirmDanger({ title: "Stop the runs?", detail: "The running statement is cancelled (KILL QUERY); the runs done so far are kept.", confirmLabel: "Stop" }))) return;
         try { pair.job = await S2.callTool("query_history_compare_cancel", { job_id: job.id }); } catch (err) { S2.toast(err.message, "err"); }
         renderPair(); } }, job.cancelling ? "Stopping…" : "Stop")
-        : h("button", { class: "s2-btn primary", disabled: Boolean(why), title: why || "Runs A and B alternately on the cluster (read-only)", onclick: async () => {
-          const ok = await S2.confirmDanger({ title: `Run A and B ${pair.runs}× each?`,
-            detail: `${2 * pair.runs} runs on the cluster, alternating A and B, each wrapped in SELECT COUNT(*) FROM (…) so no rows are sent; a run over ${pair.timeout} s is cancelled. They're read-only but do real work.`,
-            sql: `-- A (${d.a.database ?? "no database"})\n${maskSecrets(d.a.sql)}\n\n-- B (${d.b.database ?? "no database"})\n${maskSecrets(d.b.sql)}`, confirmLabel: "Run both" });
+        : h("button", { class: "s2-btn primary", disabled: Boolean(why), title: why || `Runs ${sides.map((s) => s.name).join(", ")} in rotation on the cluster (read-only)`, onclick: async () => {
+          const ok = await S2.confirmDanger({ title: `Run ${sides.map((s) => s.name).join(", ")} ${pair.runs}× each?`,
+            detail: `${total} runs on the cluster, in rotation (${sides.map((s) => s.name).join(" ")}, then starting with the next one each round), each wrapped in SELECT COUNT(*) FROM (…) so no rows are sent; a run over ${pair.timeout} s is cancelled. They're read-only but do real work.`,
+            sql: sides.map((s) => `-- ${s.name} (${s.database ?? "no database"})\n${maskSecrets(s.sql)}`).join("\n\n"), confirmLabel: "Run all" });
           if (ok) startPairRun();
-        } }, `Run both (${2 * pair.runs} runs)`),
-      why ? h("span", { class: "s2-small s2-muted" }, why) : null)];
+        } }, `Run all (${total} runs)`),
+      why && !snap ? h("span", { class: "s2-small s2-muted" }, why) : null)];
+  if (pair.savedRun) runParts.push(savedRunLine(pair.savedRun, f));
   if (job) {
     const q = f?.q;
-    const n = Math.max(q?.old.length ?? 0, q?.new.length ?? 0);
+    const nRuns = Math.max(0, ...(f?.sides ?? []).map((s) => s.runs.length));
     const cell = (r) => h("td", { class: "num", title: r?.error ?? (r?.wall_ms != null ? `wall ${r.wall_ms} ms` : "") }, r == null ? "" : r.ms != null ? secs(r.ms) : h("span", { class: "s2-badge err" }, r.timeout ? "timeout" : "error"));
+    const fs = f?.sides ?? [];
     runParts.push(
-      h("div", { class: "row" }, running ? [h("span", { class: "s2-spinner" }), ` Running ${job.done_runs} of ${job.total_runs}${q?.current ? ` (${q.current.replace("old", "A").replace("new", "B")})` : ""} · ${fmt.duration(job.elapsed_s)}`]
+      h("div", { class: "row" }, running ? [h("span", { class: "s2-spinner" }), ` Running ${job.done_runs} of ${job.total_runs}${q?.current ? ` (${q.current})` : ""} · ${fmt.duration(job.elapsed_s)}`]
         : `${job.state === "done" ? "Finished" : job.state === "cancelled" ? "Stopped" : "Failed"}: ${job.done_runs} of ${job.total_runs} runs in ${fmt.duration(job.elapsed_s ?? 0)}`),
       running ? h("div", { class: "qh-prog" }, h("span", { style: { width: `${job.total_runs ? Math.round((job.done_runs / job.total_runs) * 100) : 0}%` } })) : null,
       job.error ? S2.errorBox(job.error) : null,
-      q?.errors?.length ? h("div", { class: "s2-error" }, q.errors.map((e) => e.replace(/^old:/, "A:").replace(/^new:/, "B:")).join(" · ")) : null,
-      n ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Run times of A and B" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Run"), h("th", { class: "num" }, "A"), h("th", { class: "num" }, "B"), h("th", { class: "num" }, "B vs A"))),
+      q?.errors?.length ? h("div", { class: "s2-error" }, q.errors.join(" · ")) : null,
+      nRuns ? h("div", { class: "s2-table-wrap" }, h("table", { class: "s2-table qh-pair-stats", "aria-label": "Run times of the statements" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Run"), fs.map((s, i) => [h("th", { class: "num" }, s.label), i ? h("th", { class: "num" }, `${s.label} vs A`) : null]))),
         h("tbody", {},
-          Array.from({ length: n }, (_, i) => h("tr", {}, h("td", {}, `#${i + 1}`), cell(q.old[i]), cell(q.new[i]),
-            h("td", { class: "num" }, q.old[i]?.ms != null && q.new[i]?.ms != null ? cmpPct(pctOf(q.old[i].ms, q.new[i].ms)) : ""))),
-          h("tr", {}, h("td", {}, h("strong", {}, "Median")), h("td", { class: "num" }, f.medA != null ? secs(f.medA) : "–"), h("td", { class: "num" }, f.medB != null ? secs(f.medB) : "–"),
-            h("td", { class: `num ${cmpCls(f.medPct)}` }, cmpPct(f.medPct))),
-          h("tr", {}, h("td", {}, "Average"), h("td", { class: "num" }, f.avgA != null ? secs(f.avgA) : "–"), h("td", { class: "num" }, f.avgB != null ? secs(f.avgB) : "–"),
-            h("td", { class: `num ${cmpCls(f.avgPct)}` }, cmpPct(f.avgPct)))))) : null,
-      q && q.rows_match != null ? h("div", { class: "s2-small" }, q.rows_match ? `Same row count: ${fmt.number(q.old_rows)}.`
-        : h("span", { class: "qh-worse" }, `Different row counts: A ${q.old_rows}, B ${q.new_rows}.`)) : null);
+          Array.from({ length: nRuns }, (_, k) => h("tr", {}, h("td", {}, `#${k + 1}`),
+            fs.map((s, i) => [cell(s.runs[k]), i ? h("td", { class: "num" }, fs[0].runs[k]?.ms != null && s.runs[k]?.ms != null ? cmpPct(pctOf(fs[0].runs[k].ms, s.runs[k].ms)) : "") : null]))),
+          h("tr", {}, h("td", {}, h("strong", {}, "Median")), fs.map((s, i) => [h("td", { class: "num" }, s.med != null ? secs(s.med) : "–"),
+            i ? h("td", { class: `num ${cmpCls(s.medPct)}` }, cmpPct(s.medPct)) : null])),
+          h("tr", {}, h("td", {}, "Average"), fs.map((s, i) => [h("td", { class: "num" }, s.avg != null ? secs(s.avg) : "–"),
+            i ? h("td", { class: `num ${cmpCls(s.avgPct)}` }, cmpPct(s.avgPct)) : null]))))) : null,
+      q && q.rows_match != null ? h("div", { class: "s2-small" }, q.rows_match ? `Same row count for all: ${fmt.number(q.summary?.a?.rows)}.`
+        : h("span", { class: "qh-worse" }, `Different row counts: ${q.sides.map((s) => `${s.label} ${q.summary?.[s.key]?.rows ?? "–"}`).join(", ")}.`)) : null);
   }
   runParts.push(h("div", { class: "s2-small s2-faint" }, "Times are server time (wall time minus one network round trip). Only plain reads (SELECT / WITH) are run; plan cache text with placeholders and SAS EP calls aren't."));
-  return h("section", { class: "s2-card qh-pair", "aria-label": "Compare two statements" }, head,
-    pair.error ? S2.errorBox(pair.error) : null, sqlBlock, stats, plans, h("section", { "aria-label": "Run both" }, runParts));
+  return h("section", { class: "s2-card qh-pair", "aria-label": title }, head, saveRow(pair),
+    pair.error ? S2.errorBox(pair.error) : null, compareAskBox(pair), sqlBlock, stats, plans, h("section", { "aria-label": "Run all" }, runParts));
 }
 
 function renderPair() {
   if (state.tab !== "queries" && state.tab !== "saved") return;
+  // Re-renders while polling: keep the question field's focus and caret.
+  const act = document.activeElement, keep = act?.dataset?.keep;
+  const caret = keep ? [act.selectionStart, act.selectionEnd] : null;
   fill(pairEl, pickTray(), state.pair ? pairCard() : null);
+  if (keep) {
+    const el = pairEl.querySelector(`[data-keep="${keep}"]`);
+    if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(...caret); } catch {} }
+  }
 }
 // Re-renders while polling: hold them while a button is pressed, or the click is lost.
 renderPair = S2.holdWhilePressed(renderPair);

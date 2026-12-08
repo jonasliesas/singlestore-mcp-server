@@ -111,14 +111,19 @@ query_history_advisor,read,,reads only
 query_history_answer,read,,reads only
 query_history_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)
 query_history_ask_cancel,never,,another assistant: the chat answers itself (no Claude inside Claude)
+query_history_ask_compare,never,,another assistant: the chat answers itself (no Claude inside Claude)
 query_history_assistant,read,,reads only
 query_history_assistant_warm,never,,another assistant: the chat answers itself (no Claude inside Claude)
 query_history_compare_cancel,do,,stops a run the user started (the rows read so far stay)
 query_history_compare_candidates,read,,reads only
 query_history_compare_start,confirm,,"runs statements against two tables on the cluster, several times"
+query_history_compare_statements,read,,reads only (EXPLAIN compiles the statements; nothing runs)
+query_history_compare_statements_start,confirm,,"runs 2-4 statements on the cluster, several times"
 query_history_compare_status,read,,reads only
-query_history_compare_two,read,,reads only (EXPLAIN compiles the two statements; nothing runs)
-query_history_compare_two_start,confirm,,"runs two statements on the cluster, several times"
+query_history_comparison,read,,reads only
+query_history_comparison_delete,confirm,,"deletes saved statements, tests, workloads or their runs"
+query_history_comparison_rename,do,,renames a saved comparison in this Studio
+query_history_comparison_save,do,,saves a comparison in this Studio (nothing runs)
 query_history_data,read,,reads only
 query_history_event,read,,reads only
 query_history_plan_tuning,read,,reads only

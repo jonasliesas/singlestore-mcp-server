@@ -25,6 +25,7 @@ from .db import db, open_connection, quote_identifier
 
 MARKER = "/* s2-compare */"
 _MAX_JOBS = 10
+MAX_STATEMENTS = 4  # statements compared with each other (Query History → Compare N)
 _READ_ONLY = re.compile(r"^(SELECT|WITH)\b", re.I)
 # Statements that look like reads but write (SELECT … INTO …, locking reads).
 _WRITES = re.compile(r"\bINTO\s+(OUTFILE|DUMPFILE|KAFKA|S3|GCS|AZURE|FS|HDFS|@|`?\w+`?\s*(,|$))|\bFOR\s+UPDATE\b|"
@@ -277,28 +278,27 @@ def _run_job(job: dict[str, Any]) -> None:
             if job["cancel"]:
                 break
             q["status"] = "running"
-            # Both sides run in the query's database, unless the new side names its own (two statements compared).
-            dbs = {"old": q["database"], "new": q.get("new_database", q["database"])}
-            for dbname in set(dbs.values()):
-                conn_for(dbname)
-            q["rtt_ms"] = round(conn_for(dbs["old"])[2] * 1000)
-            old_sql, new_sql = wrap(q["sql"], jid), wrap(q["new_sql"], jid)
+            # Each side runs in its own database (a table comparison: both in the query's).
+            sides = _sides(q)
+            for s in sides:
+                conn_for(s["database"])
+            q["rtt_ms"] = round(conn_for(sides[0]["database"])[2] * 1000)
+            wrapped = {s["key"]: wrap(_side_sql(q, s["key"]), jid) for s in sides}
             for i in range(job["runs"]):
-                # Alternate the order each round so caching / warm-up favours neither table.
-                order = (("old", old_sql), ("new", new_sql)) if i % 2 == 0 else (("new", new_sql), ("old", old_sql))
-                for side, sql in order:
+                # Rotate the order each round (A B C, B C A, C A B, …; two sides alternate) so caching / warm-up
+                # favours none of them.
+                k = i % len(sides)
+                for s in sides[k:] + sides[:k]:
                     if job["cancel"]:
                         break
-                    q["current"] = f"{side} run {i + 1}"
-                    conn, conn_id, rtt = conn_for(dbs[side])
+                    q["current"] = f"{s['label']} run {i + 1}"
+                    conn, conn_id, rtt = conn_for(s["database"])
                     job["conn_id"] = conn_id
-                    r = _timed(conn, sql, job["timeout_s"], jid, conn_id, rtt)
-                    q[side].append(r)
+                    r = _timed(conn, wrapped[s["key"]], job["timeout_s"], jid, conn_id, rtt)
+                    q[s["key"]].append(r)
                     job["done_runs"] += 1
-                    if r.get("timeout"):
-                        q["errors"].append(f"{side}: {r['error']}")
-                    elif r.get("error"):
-                        q["errors"].append(f"{side}: {r['error']}")
+                    if r.get("error"):
+                        q["errors"].append(f"{s['label']}: {r['error']}")
                 if q["errors"]:
                     break  # a failing (or timed-out) query isn't run again
             q["current"] = None
@@ -326,7 +326,30 @@ def _first(cur: Any) -> Any:
     return next(iter(row.values())) if isinstance(row, dict) else row[0]
 
 
+def _sides(q: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sides a job's query runs: statements compared name theirs ("sides": key, label, database); a table
+    comparison has the old and the new table's query, both in the query's database."""
+    return q.get("sides") or [{"key": "old", "label": "old", "database": q["database"]},
+                              {"key": "new", "label": "new", "database": q["database"]}]
+
+
+def _side_sql(q: dict[str, Any], key: str) -> str:
+    return q["_sql"][key] if "_sql" in q else q["sql" if key == "old" else "new_sql"]
+
+
 def _summarize(q: dict[str, Any]) -> None:
+    if q.get("sides"):
+        summary, rows_seen = {}, []
+        for s in q["sides"]:
+            ms = [r["ms"] for r in q[s["key"]] if "ms" in r]
+            rows = {r["rows"] for r in q[s["key"]] if "rows" in r}
+            rows_seen.append(rows)
+            summary[s["key"]] = {"runs": len(ms), "median_ms": int(statistics.median(ms)) if ms else None,
+                                 "avg_ms": round(sum(ms) / len(ms), 1) if ms else None,
+                                 "rows": next(iter(rows)) if len(rows) == 1 else sorted(rows) or None}
+        q["summary"] = summary
+        q["rows_match"] = len(set().union(*rows_seen)) == 1 if all(rows_seen) else None
+        return
     old = [r["ms"] for r in q["old"] if "ms" in r]
     new = [r["ms"] for r in q["new"] if "ms" in r]
     q["old_median_ms"] = int(statistics.median(old)) if old else None
@@ -362,18 +385,23 @@ def start(table: str, new_table: str, shapes: list[str], runs: int = 3, timeout_
         runs, timeout_s)
 
 
-def start_pair(a_sql: str, a_db: str | None, b_sql: str, b_db: str | None, runs: int = 3,
-               timeout_s: float = 120) -> dict[str, Any]:
-    """Run two statements (A = "old", B = "new" in the job) alternately ``runs`` times each, wrapped in COUNT(*)
-    like a table comparison. Both must be plain reads (SELECT / WITH). Poll ``status``."""
-    for label, sql in (("A", a_sql), ("B", b_sql)):
+def start_many(statements: list[tuple[str, str | None]], runs: int = 3, timeout_s: float = 120) -> dict[str, Any]:
+    """Run 2-4 statements (A, B, C, D; each ``(sql, database)``) in rotation ``runs`` times each, each in its own
+    database, wrapped in COUNT(*) like a table comparison. All must be plain reads (SELECT / WITH). Poll ``status``;
+    the results are per side key ("a", "b", …) with ``summary`` (median / avg / rows) and ``rows_match``."""
+    if not 2 <= len(statements) <= MAX_STATEMENTS:
+        raise ValueError(f"Compare 2 to {MAX_STATEMENTS} statements.")
+    labels = "ABCD"[:len(statements)]
+    for label, (sql, _) in zip(labels, statements):
         if not read_only(sql):
             raise ValueError(f"Statement {label} isn't a plain read (SELECT / WITH), so it isn't run.")
     with _lock:
         if any(j["state"] == "running" for j in _jobs.values()):
             raise ValueError("A comparison is already running; wait for it or stop it.")
-    return _launch("A", "B", [{"shape": "pair", "sql": a_sql.rstrip().rstrip(";"), "new_sql": b_sql.rstrip().rstrip(";"),
-                               "database": a_db or None, "new_database": b_db or None}], runs, timeout_s)
+    sides = [{"key": label.lower(), "label": label, "database": dbname or None} for label, (_, dbname) in zip(labels, statements)]
+    sqls = {s["key"]: sql.rstrip().rstrip(";") for s, (sql, _) in zip(sides, statements)}
+    return _launch("statements", ", ".join(labels), [{"shape": "statements", "database": sides[0]["database"], "sides": sides,
+                                                       "_sql": sqls}], runs, timeout_s)
 
 
 def _launch(table: str, new_table: str, queries: list[dict[str, Any]], runs: int, timeout_s: float) -> dict[str, Any]:
@@ -383,8 +411,8 @@ def _launch(table: str, new_table: str, queries: list[dict[str, Any]], runs: int
     job = {
         "id": jid, "state": "running", "table": table, "new_table": new_table,
         "runs": runs, "timeout_s": timeout_s, "started": time.time(), "finished": None, "cancel": False, "error": None,
-        "total_runs": 2 * runs * len(queries), "done_runs": 0,
-        "queries": [{**q, "status": "pending", "old": [], "new": [], "errors": [], "current": None} for q in queries],
+        "total_runs": runs * sum(len(_sides(q)) for q in queries), "done_runs": 0,
+        "queries": [{**q, "status": "pending", **{s["key"]: [] for s in _sides(q)}, "errors": [], "current": None} for q in queries],
     }
     with _lock:
         _jobs[jid] = job
@@ -399,7 +427,9 @@ def status(job_id: str) -> dict[str, Any]:
         job = _jobs.get(job_id)
     if not job:
         raise LookupError("That comparison is no longer known (the server restarted?).")
-    return {k: v for k, v in job.items() if k not in ("cancel", "conn_id")} | {"cancelling": job["cancel"] and job["state"] == "running",
+    # The statements' full SQL ("_sql") stays here: the page has it already.
+    queries = [{k: v for k, v in q.items() if not k.startswith("_")} for q in job["queries"]]
+    return {k: v for k, v in job.items() if k not in ("cancel", "conn_id", "queries")} | {"queries": queries, "cancelling": job["cancel"] and job["state"] == "running",
                                                              "elapsed_s": round((job["finished"] or time.time()) - job["started"], 1)}
 
 
