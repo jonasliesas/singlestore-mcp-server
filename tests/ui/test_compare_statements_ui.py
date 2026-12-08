@@ -132,7 +132,7 @@ def test_pick_three_compare_run_ask_and_save(ui, studio) -> None:
     q = [c for c in calls if c.get("name") == "query_history_ask_compare"][-1]["arguments"]
     assert q["question"] == "Explain it slowly"
 
-    # Save comparison asks for a name (a default), then it's in ★ Saved → Saved comparisons.
+    # Compare N opened the Compare tab. Save comparison asks for a name (a default), then it's in Compare → Saved comparisons.
     f.get_by_role("button", name="Save comparison").click()
     name = f.get_by_label("Name of the saved comparison")
     assert name.input_value().startswith("A vs B vs C · "), name.input_value()
@@ -141,7 +141,7 @@ def test_pick_three_compare_run_ask_and_save(ui, studio) -> None:
     assert wait_js(f, "!document.querySelector('[aria-label=\"Save the comparison\"]')", 10)
     assert "query_history_comparison_save" in names()
     f.get_by_role("button", name="Close the comparison").click()
-    f.get_by_role("tab", name="★ Saved", exact=False).click()
+    assert f.get_by_role("tab", name="Compare", exact=False).get_attribute("aria-selected") == "true"
     assert wait_js(f, "!!document.querySelector('table[aria-label=\"Saved comparisons\"]')", 10), text(f)[:1500]
     row = f.locator("table[aria-label='Saved comparisons'] tbody tr", has_text="Three ways")
     assert "3" in row.inner_text() and "Claude's answer" in row.inner_text(), row.inner_text()

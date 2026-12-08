@@ -571,7 +571,7 @@ def keep_window(result: dict[str, Any], name: str, source: str) -> str:
 
 
 def store_window(wid: str, name: str = "") -> dict[str, Any]:
-    """Store a kept capture as a test (Query History → Saved). Returns its summary."""
+    """Store a kept capture as a test (Query History → Tests). Returns its summary."""
     with _lock:
         w = _windows.get(wid)
     if w is None:

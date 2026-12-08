@@ -76,7 +76,7 @@ def _is_call(name: str):
 
 def test_details_stay_open_and_a_click_is_not_lost_while_a_capture_polls(ui, studio) -> None:
     page, errors = ui
-    page.goto(studio("query_history", {"tab": "saved"}), wait_until="domcontentloaded")
+    page.goto(studio("query_history", {"tab": "tests"}), wait_until="domcontentloaded")
     f = app_frame(page, 30)
     assert wait_js(f, "/Test capture/.test(document.body.innerText)", 20), text(f)[:600]
     f.get_by_label("Name").fill("first")
@@ -170,7 +170,7 @@ def test_a_double_click_saves_once_and_remove_asks_first(ui, studio) -> None:
 def test_a_running_test_shows_its_top_statements_and_two_tests_compare(ui, studio) -> None:
     page, errors = ui
     calls = _calls(page)
-    page.goto(studio("query_history", {"tab": "saved"}), wait_until="domcontentloaded")
+    page.goto(studio("query_history", {"tab": "tests"}), wait_until="domcontentloaded")
     f = app_frame(page, 30)
     assert wait_js(f, "/Test capture/.test(document.body.innerText)", 20), text(f)[:600]
     for name in ("one", "two"):

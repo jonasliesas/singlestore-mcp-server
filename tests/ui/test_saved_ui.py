@@ -76,7 +76,7 @@ def test_copy_and_save_from_the_monitor_then_find_it_in_the_history(ui, studio) 
 
 def test_a_test_capture_with_full_text_is_listed_as_a_test(ui, studio) -> None:
     page, errors = ui
-    page.goto(studio("query_history", {"tab": "saved"}), wait_until="domcontentloaded")
+    page.goto(studio("query_history", {"tab": "tests"}), wait_until="domcontentloaded")
     f = app_frame(page, 30)
     assert wait_js(f, "/Test capture/.test(document.body.innerText)", 20), text(f)[:600]
     f.get_by_label("Name").fill("SAS report")
@@ -97,6 +97,9 @@ def test_a_test_capture_with_full_text_is_listed_as_a_test(ui, studio) -> None:
     assert "Full text" in body and "SELECT slow FROM big" in body
     f.get_by_text("SELECT a FROM fast WHERE id = 99", exact=False).first.click()
     _click(f, "☆ Save")
+    # Saved statements are in the ★ Saved tab (tests in the Tests tab).
+    assert "Saved statements (" not in text(f)
+    f.get_by_role("tab", name="★ Saved", exact=False).click()
     assert wait_js(f, "/Test: SAS report/.test(document.body.innerText)", 10), text(f)[-800:]
     # The tab's label counts the saved statements too.
     assert wait_js(f, "document.querySelectorAll('.qh-tabs button')[4].textContent"

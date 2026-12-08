@@ -2169,13 +2169,13 @@ function s2CaptureView(r) {
       ? `What SingleStore ran during this run (${fmt.number(c.statement_count)} statement${c.statement_count === 1 ? "" : "s"} in ${fmt.number(c.seconds, 1)} s):`
       : "SingleStore ran no statements during this run (no SingleStore library or caslib in it, or the rows came from SAS or CAS memory)."),
     h("span", { class: "s2-spacer" }),
-    c.statement_count ? h("button", { class: "s2-btn ghost", title: "Keep this capture as a test in Query History → Saved (with the trace's runs and what the process list saw)",
+    c.statement_count ? h("button", { class: "s2-btn ghost", title: "Keep this capture as a test in Query History → Tests (with the trace's runs and what the process list saw)",
       onclick: async (e) => {
         const btn = e.currentTarget; btn.disabled = true;
         try {
           const res = await S2.callTool("sas_capture_save", { capture_id: c.id, name });
           c.saved = true; btn.textContent = "★ Saved as test";
-          S2.toast(`Saved as test «${res.test?.name ?? name}» (Query History → Saved)`, "ok");
+          S2.toast(`Saved as test «${res.test?.name ?? name}» (Query History → Tests)`, "ok");
         } catch (err) { btn.disabled = false; S2.toast(cleanError(err).message, "err"); }
       } }, c.saved ? "★ Saved as test" : "Save as test") : null));
   for (const s of c.statements ?? []) {

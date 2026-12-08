@@ -1225,12 +1225,11 @@ def query_history(min_seconds: float = 1.0, hours: float | None = None, tab: str
         hours: Only the last N hours (default: everything in the history).
         tab: "queries" (default), "trends" (daily / hourly load, failures and p95 from a local copy of the history
             kept across the cluster's ring buffer, plus queries that got slower), "usage" (most used tables and
-            most active users), "advisor" (table-design advice from the whole history) or "saved" (saved statements and
-            test captures: every statement that ran during a short test period).
+            most active users), "advisor" (table-design advice from the whole history) or "saved" (saved statements and saved comparisons) or "tests" (test captures: every statement that ran during a short test period, and comparing two tests).
 
     The result includes ``browser_url``: post it as a clickable link right under the app.
     """
-    tab = tab if tab in ("advisor", "trends", "usage", "saved") else "queries"
+    tab = tab if tab in ("advisor", "trends", "usage", "saved", "tests") else "queries"
     full = collect(int(max(1.0, min_seconds) * 1000), hours)
     data = {**_first_slice(full), "tab": tab}
     args = {"min_seconds": min_seconds, **({"hours": hours} if hours else {}), **({"tab": tab} if tab != "queries" else {})}

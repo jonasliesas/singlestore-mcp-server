@@ -1045,7 +1045,7 @@ def sas_singlestore_log(started_at: float, ended_at: float) -> CallToolResult:
 
 @apps.tool(resource_uri=EDITOR_URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=False))
 def sas_capture_save(capture_id: str, name: str = "") -> CallToolResult:
-    """Store a SAS run's SingleStore capture (``s2_capture.id``) as a test in Query History → Saved."""
+    """Store a SAS run's SingleStore capture (``s2_capture.id``) as a test in Query History → Tests."""
     t = saved_sql.store_window(capture_id, name)
     return tool_result(f"Saved as test {t['name']!r}", {"test": t})
 

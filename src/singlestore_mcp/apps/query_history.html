@@ -1122,16 +1122,18 @@ function render() {
       S2.fullscreenButton()),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
     h("div", { class: "qh-tabs", role: "tablist" },
-      [["queries", "Queries"], ["usage", "Usage"], ["trends", "Trends"], ["advisor", "Advisor"], ["saved", `★ Saved${state.saved.size ? ` (${state.saved.size})` : ""}`]].map(([k, label]) => h("button", { role: "tab", "aria-selected": String(state.tab === k),
+      [["queries", "Queries"], ["usage", "Usage"], ["trends", "Trends"], ["advisor", "Advisor"], ["saved", `★ Saved${state.saved.size ? ` (${state.saved.size})` : ""}`],
+        ["compare", `Compare${state.pair ? " ●" : state.savedTab.data?.comparisons?.length ? ` (${state.savedTab.data.comparisons.length})` : ""}`],
+        ["tests", `Tests${state.savedTab.data?.tests?.length ? ` (${state.savedTab.data.tests.length})` : ""}${busyCapture(state.savedTab.capture) ? " ●" : ""}`]].map(([k, label]) => h("button", { role: "tab", "aria-selected": String(state.tab === k),
         onclick: () => setTab(k) }, label))),
-    state.tab === "saved" ? [pairEl, savedEl] : state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
+    state.tab === "saved" || state.tab === "compare" ? [pairEl, savedEl] : state.tab === "tests" ? savedEl : state.tab === "advisor" ? advisorEl : state.tab === "trends" ? trendsEl : state.tab === "usage" ? usageEl : [
       pairEl,
       filters(),
       h("div", { id: "qh-stats" }),
       h("div", { class: `qh-main${state.selected ? " with-detail" : ""}` }, listEl, state.selected ? detailEl : null)]);
-  if (state.tab === "queries" || state.tab === "saved") renderPair();
+  if (pairTab()) renderPair();
   if (state.tab === "advisor") renderAdvisor();
-  else if (state.tab === "saved") renderSaved();
+  else if (savedLike()) renderSaved();
   else if (state.tab === "trends") renderTrends();
   else if (state.tab === "usage") renderUsage();
   else { renderList(); renderDetail(); }
@@ -1139,13 +1141,18 @@ function render() {
 // Re-renders on a timer: hold them while a button is pressed, or the click is lost (S2.holdWhilePressed).
 render = S2.holdWhilePressed(render);
 
+// The Saved tab (saved statements, saved comparisons) and the Tests tab (test captures) share one read (saved_sql_list).
+const savedLike = (tab = state.tab) => tab === "saved" || tab === "tests" || tab === "compare";
+// Tabs with the compare tray (picks); the comparison itself and the saved comparisons are in the Compare tab.
+const pairTab = (tab = state.tab) => tab === "queries" || tab === "saved" || tab === "compare";
+
 function setTab(tab) {
   state.tab = tab;
   render();
   if (tab === "advisor" && !state.advisor.data && !state.advisor.loading) loadAdvisor(false);
   if (tab === "trends" && !state.trends.data && !state.trends.loading) loadTrends();
   if (tab === "usage" && !state.usage.data && !state.usage.loading) loadUsage();
-  if (tab === "saved" && !state.savedTab.loading) loadSaved();
+  if (savedLike(tab) && !state.savedTab.loading) loadSaved();
 }
 
 // ---------------------------------------------------------------- the event trace's configuration (read-only)
@@ -1214,7 +1221,7 @@ function saveButton(sql, database, stmt, stats, source = "Query History") {
         setSavedKeys(r.keys);
         S2.toast(saved ? "Removed from saved statements" : "Saved (Saved tab)", "ok");
         // The Saved tab's list: read again now if it shows, else when it opens.
-        if (state.tab === "saved") loadSaved(); else { state.savedTab.data = null; render(); }
+        if (savedLike()) loadSaved(); else { state.savedTab.data = null; render(); }
       } catch (err) { S2.toast(`Couldn't ${saved ? "remove" : "save"}: ${err.message ?? err}`, "err"); }
       finally { savingStmts.delete(busyKey); render(); }
     } }, saved ? "★ Saved" : "☆ Save");
@@ -1237,7 +1244,7 @@ async function loadSaved() {
     s.sasRuns = s.data.sas_runs ?? [];
     if (busyCapture(s.capture) || s.sasRuns.length) pollCapture();
   } catch (e) { s.error = e; }
-  finally { s.loading = false; if (state.tab === "saved") render(); }  // (the tab's label counts the saved too)
+  finally { s.loading = false; if (savedLike()) render(); }  // (the tab's label counts the saved too)
 }
 
 // Every 2 s while a test (or a SAS run's capture in the SQL Editor) runs and the Saved tab shows; it pauses while the
@@ -1249,7 +1256,7 @@ function pollCapture(delay = 2000) {
   clearTimeout(s.pollTimer);
   s.pollTimer = setTimeout(async () => {
     s.pollTimer = null;
-    if (state.tab !== "saved" || S2.isHidden()) return;
+    if (!savedLike() || S2.isHidden()) return;
     try {
       const r = await S2.callTool("capture_status", {});
       s.pollErrors = 0; s.pollError = null;
@@ -1268,12 +1275,12 @@ function pollCapture(delay = 2000) {
       if (s.pollErrors >= 3) s.pollError = e;
       pollCapture(Math.min(30000, 2000 * 2 ** s.pollErrors));
     }
-    if (state.tab === "saved") renderSaved();
+    if (savedLike()) renderSaved();
   }, delay);
 }
 window.addEventListener("s2:visible", () => {
   const s = state.savedTab;
-  if (state.tab === "saved" && (busyCapture(s.capture) || s.sasRuns.length) && !s.pollTimer) pollCapture(0);
+  if (savedLike() && (busyCapture(s.capture) || s.sasRuns.length) && !s.pollTimer) pollCapture(0);
 });
 
 async function startCapture() {
@@ -1678,7 +1685,7 @@ function savedItems() {
 }
 
 function renderSaved() {
-  if (state.tab !== "saved") return;
+  if (!savedLike()) return;
   const s = state.savedTab;
   if (!s.data) {
     fill(savedEl, s.error ? S2.errorBox(s.error) : h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Reading the saved statements…"));
@@ -1686,6 +1693,24 @@ function renderSaved() {
   }
   const d = s.data;
   const pend = d.pending_restore;
+  if (state.tab === "compare") {
+    fill(savedEl, s.error ? S2.errorBox(s.error) : null, savedComparisons());
+    return;
+  }
+  if (state.tab === "saved") {
+    fill(savedEl,
+      s.error ? S2.errorBox(s.error) : null,
+      h("h2", { class: "qh-h2", style: { display: "flex", alignItems: "center", gap: "8px" } }, `Saved statements (${(d.items ?? []).length})`, h("span", { style: { flex: "1" } }),
+        (d.items ?? []).length ? S2.tableActions({ name: "saved-statements", what: "the saved SingleStore statements (Query History → Saved)",
+          get: () => ({ columns: ["Saved", "From", "Database", "Runs", "Avg ms", "SQL"],
+            rows: d.items.map((it) => [it.saved, it.source, it.database, it.stats?.runs, it.stats?.avg_ms, maskSecrets(it.sql)]) }) }) : null),
+      savedItems(),
+      h("div", { class: "s2-small s2-faint", style: { marginTop: "10px" } }, "Saved comparisons are in the ",
+        h("button", { class: "s2-btn ghost", onclick: () => setTab("compare") }, "Compare tab"), ", test captures in the ",
+        h("button", { class: "s2-btn ghost", onclick: () => setTab("tests") }, "Tests tab"), "."));
+    return;
+  }
+  // The Tests tab: test captures (also SAS runs captured in the SQL Editor) and comparing two tests.
   fill(savedEl,
     s.error ? S2.errorBox(s.error) : null,
     pend && d.restore_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } },
@@ -1704,13 +1729,7 @@ function renderSaved() {
     sasRunsCard(),
     h("h2", { class: "qh-h2" }, `Tests (${(d.tests ?? []).length})`),
     compareCard(),
-    (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."),
-    savedComparisons(),
-    h("h2", { class: "qh-h2", style: { display: "flex", alignItems: "center", gap: "8px" } }, `Saved statements (${(d.items ?? []).length})`, h("span", { style: { flex: "1" } }),
-      (d.items ?? []).length ? S2.tableActions({ name: "saved-statements", what: "the saved SingleStore statements (Query History → Saved)",
-        get: () => ({ columns: ["Saved", "From", "Database", "Runs", "Avg ms", "SQL"],
-          rows: d.items.map((it) => [it.saved, it.source, it.database, it.stats?.runs, it.stats?.avg_ms, maskSecrets(it.sql)]) }) }) : null),
-    savedItems());
+    (d.tests ?? []).length ? h("div", {}, d.tests.map(testBlock)) : h("div", { class: "s2-empty" }, "No tests yet."));
 }
 // Re-renders on the capture's poll: hold them while a button is pressed, or the click is lost (S2.holdWhilePressed).
 renderSaved = S2.holdWhilePressed(renderSaved);
@@ -2320,7 +2339,7 @@ function pickTray() {
       onclick: () => openPair() }, `Compare ${Math.max(2, n)}`),
     ready ? (n < MAX_PICKS ? h("span", { class: "s2-small s2-faint" }, `Up to ${MAX_PICKS} statements.`) : null)
       : h("span", { class: "s2-small s2-faint" }, "Tick one more row (here or in the ★ Saved tab)."),
-    h("button", { class: "s2-btn ghost", onclick: () => { state.picks = []; renderPair(); if (state.tab === "saved") renderSaved(); else renderList(); } }, "Clear"));
+    h("button", { class: "s2-btn ghost", onclick: () => { state.picks = []; renderPair(); if (state.tab === "saved") renderSaved(); else if (state.tab === "queries") renderList(); } }, "Clear"));
 }
 
 const pairRefs = (pair) => pair.picks.map((p) => p.ref);
@@ -2331,7 +2350,7 @@ async function openPair(extra = {}) {
   const pair = { picks: [...state.picks], loading: true, error: null, data: null, job: null, runs: 3, timeout: 120, ask: null, question: "",
     saved: null, saving: null, savedRun: extra.savedRun ?? null };
   state.pair = pair;
-  renderPair();
+  if (state.tab !== "compare") setTab("compare"); else renderPair();
   try {
     pair.data = await S2.callTool("query_history_compare_statements", { refs: pairRefs(pair) });
   } catch (err) { pair.error = err; }
@@ -2588,7 +2607,7 @@ async function openSavedComparison(id) {
   state.pair = { picks: cmpPicks(c), loading: false, error: c.data ? null : new Error("This comparison was saved without its figures."), data: c.data, job: c.job,
     runs: c.job?.runs ?? 3, timeout: c.job?.timeout_s ?? 120, ask: c.answer ? { answer: c.answer } : null, question: c.question ?? "",
     saved: { id: c.id, name: c.name, created: c.created }, saving: null, savedRun: null };
-  renderPair();
+  if (state.tab !== "compare") setTab("compare"); else renderPair();
   pairEl.scrollIntoView?.({ block: "start" });
 }
 async function compareAgain(id) {
@@ -2748,11 +2767,12 @@ function pairCard() {
 }
 
 function renderPair() {
-  if (state.tab !== "queries" && state.tab !== "saved") return;
+  if (!pairTab()) return;
   // Re-renders while polling: keep the question field's focus and caret.
   const act = document.activeElement, keep = act?.dataset?.keep;
   const caret = keep ? [act.selectionStart, act.selectionEnd] : null;
-  fill(pairEl, pickTray(), state.pair ? pairCard() : null);
+  fill(pairEl, pickTray(), state.tab !== "compare" ? null : state.pair ? pairCard()
+    : h("div", { class: "s2-empty" }, `No comparison open. Tick 2 to ${MAX_PICKS} rows in Queries or ★ Saved and press Compare, or open a saved comparison below.`));
   if (keep) {
     const el = pairEl.querySelector(`[data-keep="${keep}"]`);
     if (el && !el.disabled) { el.focus(); try { el.setSelectionRange(...caret); } catch {} }
@@ -2839,7 +2859,7 @@ await S2.connect({
       if (state.data.advisor) state.advisor.data = state.data.advisor;
       if (state.data.saved) setSavedKeys(state.data.saved);
     } catch (e) { state.error = e; }
-    if (["advisor", "trends", "usage", "saved"].includes(state.data?.tab)) setTab(state.data.tab);
+    if (["advisor", "trends", "usage", "saved", "tests"].includes(state.data?.tab)) setTab(state.data.tab);
     else render();
     reportContext();
     // The tool result carries only the latest queries (it must stay small); load the full list now.
