@@ -105,6 +105,8 @@ def _resolve(ref: dict[str, Any]) -> dict[str, Any]:
                 "database": st.get("database"), "parameterized": plan,
                 "stmt": ref.get("stmt") or st.get("stmt") or history_store.statement_key(st["sql"], st.get("database"), parameterized=plan),
                 "truncated": False, "user": st.get("user")}
+    if ref.get("editor") is not None:
+        return _resolve_editor(ref["editor"])
     if ref.get("comparison"):
         c = saved_sql.comparison(str(ref["comparison"]))
         stmts = (c or {}).get("statements") or []
@@ -137,6 +139,30 @@ def _resolve(ref: dict[str, Any]) -> dict[str, Any]:
                 "stmt": ref.get("stmt") or history_store.statement_key(sql, database), "parameterized": False,
                 "truncated": bool(ev.get("query_text_truncated"))}
     raise ValueError("Pick a statement (a run, a plan cache statement or a saved statement).")
+
+
+_EDITOR_LANG = {"procsql": "PROC SQL (SAS)", "fedsql": "FedSQL (SAS)", "cas": "CAS FedSQL (SAS)", "sas": "SAS code"}
+
+
+def _resolve_editor(entry_id: Any) -> dict[str, Any]:
+    """{"editor": id}: a statement from the SQL Editor's run history, as the server kept it (full text, database and
+    connection). Runs as SAS (PROC SQL, FedSQL, CAS, SAS code) aren't SingleStore SQL: refused with the reason."""
+    from .. import sql_editor_state as editor_state
+
+    try:
+        entry_id = int(entry_id)
+    except (TypeError, ValueError):
+        raise ValueError("That SQL Editor history entry isn't valid.") from None
+    e = editor_state.history_entry(entry_id)  # LookupError when it is gone
+    lang = e.get("language")
+    if lang:
+        raise ValueError(f"It ran as {_EDITOR_LANG.get(lang, lang)}, not as SingleStore SQL, so it isn't compared, saved or replayed here.")
+    sql = e.get("sql") or ""
+    database = e.get("database") or None
+    where = ", ".join(x for x in (e.get("connection"), database) if x)
+    return {"from": "editor", "label": f"SQL Editor history #{entry_id}" + (f" ({where})" if where else ""), "sql": sql,
+            "database": database, "stmt": saved_sql.key_of(sql, database), "parameterized": False,
+            "truncated": bool(e.get("sql_truncated")), "connection": e.get("connection")}
 
 
 def _resolve_all(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -345,7 +371,7 @@ def compare_key(refs: list[dict[str, Any]]) -> str:
     import hashlib
     import json
 
-    canon = [{k: ref[k] for k in ("key", "plan_key", "saved", "comparison", "n", "monitor") if ref.get(k) is not None}
+    canon = [{k: ref[k] for k in ("key", "plan_key", "saved", "comparison", "n", "monitor", "editor") if ref.get(k) is not None}
              for ref in (r or {} for r in refs or [])]
     return "compare:" + hashlib.sha256(json.dumps(canon, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
@@ -542,7 +568,7 @@ def workload_from_refs(refs: list[dict[str, Any]], name: str, per_minute: float 
         skipped += [{"sql": " ".join(x["sql"].split())[:120], "reason": f"a workload has at most {wl.MAX_STATEMENTS} statements"}
                     for x in stmts[wl.MAX_STATEMENTS:]]
         stmts = stmts[:wl.MAX_STATEMENTS]
-    w = wl.save({"name": name, "description": "Made from statements selected in the Query History / Cluster Monitor.",
+    w = wl.save({"name": name, "description": "Made from statements selected in the Query History / Cluster Monitor / SQL Editor.",
                  "statements": stmts, "settings": {}})
     return {"workload": w["name"], "statements": len(w["statements"]), "skipped": skipped}
 

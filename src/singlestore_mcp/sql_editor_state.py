@@ -364,6 +364,12 @@ def history_entry(entry_id: int) -> dict[str, Any]:
     raise LookupError("That history entry is gone (the history keeps the last 500 statements).")
 
 
+def history_entries(entry_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """The entries with these ids (full SQL) that are still kept, by id (one read of the history)."""
+    want = set(entry_ids)
+    return {e["id"]: e for e in _history()["entries"] if e.get("id") in want}
+
+
 def history_count() -> int:
     return len(_history()["entries"])
 

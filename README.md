@@ -394,6 +394,12 @@ SQL Editor, Notebook, Security) for **Rename** and **Delete**:
   with time, database, the tab or file it ran from, duration, rows and
   ok/error, also after a restart. Filter it, **Insert** a statement at the
   cursor or **Run** it again in its database; **Clear…** empties it.
+  **☆ Save** on an entry keeps it in Query History → *Saved* (★ Saved removes
+  it there). Tick entries (the same checkboxes and action bar as Query
+  History) to **Compare** 2 to 4 of them (Query History's Compare tab opens on
+  them), **☆ Save**, **Copy** or **→ Workload** them. The server takes their
+  SQL from its own copy of the history; runs as SAS (PROC SQL, FedSQL, CAS, SAS
+  code) aren't SingleStore SQL, so only Copy takes them.
 
 **→ Workload**
 

@@ -74,6 +74,11 @@
   .sq-hitem .top .s2-btn { padding: 0 8px; font-size: 11px; }
   .sq-hitem .sql { font-family: var(--s2-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--s2-text); }
   .sq-hitem .err { color: var(--s2-err); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Selection, as in Query History / Cluster Monitor (S2.pickAllBox, S2.selectionBar): a box per row, picked rows highlighted */
+  .sq-hitem .top input.pick { margin: 0; cursor: pointer; }
+  .sq-hitem.picked, .sq-hitem.picked:hover { background: var(--s2-info-bg); }
+  .sq-hist .s2-selbar { margin-top: 6px; position: static; }
+  .sq-hitem .top .s2-btn.saved { color: var(--s2-warn); }
   /* Run all: one tab per statement above the results */
   .sq-batch { display: flex; align-items: center; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--s2-border-2); background: var(--s2-bg-2); overflow-x: auto; flex: none; }
   .sq-batch[hidden] { display: none; }
@@ -2972,7 +2977,8 @@ async function restoreDraft(d) {
 // ---------------------------------------------------------------- run history
 // Every statement run in the editor is recorded by the server (time,
 // database, duration, rows, ok / error), the last 500, across restarts.
-const hist = { entries: [], search: "", more: false, loading: false, timer: null };
+// ``sel``: the ticked entries (id -> entry), kept across reloads while listed; ``saved``: the saved (★) statement keys.
+const hist = { entries: [], search: "", more: false, loading: false, timer: null, sel: new Map(), saved: new Set(), busy: null };
 function historyChanged() {
   clearTimeout(hist.timer);
   hist.timer = setTimeout(() => loadHistory(), 400);
@@ -2983,7 +2989,12 @@ async function loadHistory({ append = false } = {}) {
     const before = append ? hist.entries[hist.entries.length - 1]?.id : undefined;
     const res = await S2.callTool("sql_editor_history", { search: hist.search, limit: open ? 100 : 1, before_id: before ?? null });
     state.historyCount = res.total;
-    if (open) { hist.entries = append ? [...hist.entries, ...res.entries] : res.entries; hist.more = res.more; }
+    if (open) {
+      hist.entries = append ? [...hist.entries, ...res.entries] : res.entries;
+      hist.more = res.more;
+      if (res.saved_keys) hist.saved = new Set(res.saved_keys);
+      for (const e of hist.entries) if (hist.sel.has(e.id)) hist.sel.set(e.id, e);  // the entry as read now
+    }
   } catch (e) {
     if (open) S2.toast(`Couldn't load the history: ${cleanError(e).message}`, "err");
   }
@@ -2999,6 +3010,72 @@ function toggleHistory(open = histPanel.hidden) {
 async function historySql(e) {
   return e.preview ? (await S2.callTool("sql_editor_history_entry", { entry_id: e.id })).sql : e.sql;
 }
+// ---- Selected history entries, as in Query History / Cluster Monitor: Compare (2 to 4, in Query History's Compare
+// tab), ☆ Save (Query History → Saved), Copy, → Workload. SingleStore entries carry a ``ref`` ({editor: id}): the server
+// takes their SQL from its own copy of the history, so Compare / Save / → Workload never send SQL text. Runs as SAS
+// (PROC SQL, FedSQL, CAS, SAS code) aren't SingleStore SQL: only Copy takes them.
+const pickedHist = () => hist.entries.filter((e) => hist.sel.has(e.id));  // only the entries the filter shows
+function setHistSel(entries, on) {
+  for (const e of entries) on ? hist.sel.set(e.id, e) : hist.sel.delete(e.id);
+  renderHistory();
+}
+async function histAction(kind, fn) {
+  if (hist.busy) return;
+  hist.busy = kind;
+  renderHistory();
+  try { await fn(); }
+  catch (err) { S2.toast(cleanError(err).message, "err"); }
+  finally { hist.busy = null; renderHistory(); }
+}
+const sasNote = (n) => (n ? ` (${n} SAS run${n === 1 ? "" : "s"} left out: not SingleStore SQL)` : "");
+function compareHist() {
+  const refs = pickedHist().map((e) => e.ref).filter(Boolean);
+  if (refs.length < 2 || refs.length > 4) return;
+  if (S2.embedded()) S2.openView("history", { compare: refs });
+  else S2.openAppInBrowser("query_history", { tab: "compare", compare: refs }).catch((err) => S2.toast(cleanError(err).message, "err"));
+}
+const saveHist = (entries) => histAction("save", async () => {
+  const rows = entries.filter((e) => e.ref);
+  const r = await S2.callTool("saved_sql_save_many", { source: "SQL Editor",
+    refs: rows.map((e) => ({ ...e.ref, stats: { ms: e.ms ?? undefined } })) });
+  hist.saved = new Set(r.keys ?? []);
+  const left = entries.length - rows.length;
+  S2.toast(`${r.saved} saved, ${r.already} already saved${r.failed?.length ? ` (${r.failed.length} not found: ${r.failed[0]})` : ""}${sasNote(left)} (Query History → Saved)`,
+    r.failed?.length ? "err" : "ok");
+});
+const unsaveHist = (e) => histAction("save", async () => {
+  const r = await S2.callTool("saved_sql_remove", { stmt: e.stmt });
+  hist.saved = new Set(r.keys ?? []);
+  S2.toast(r.removed ? "Removed from Query History → Saved" : "It wasn't saved", "ok");
+});
+const copyHist = () => histAction("copy", async () => {
+  const es = pickedHist();
+  const sqls = await Promise.all(es.map((e) => historySql(e)));
+  const head = (e) => [new Date(e.t * 1000).toLocaleString(), e.connection, e.language ? `run as ${e.language}` : null,
+    e.database, e.sql_truncated ? "cut off: only the start was kept" : null].filter(Boolean).join(" · ");
+  S2.copy(S2.sqlWithHeads(es.map((e, i) => ({ head: head(e), sql: sqls[i] }))), `${es.length} statement${es.length === 1 ? "" : "s"} copied`);
+});
+const workloadHist = () => histAction("workload", () => S2.workloadFromSelection(pickedHist().map((e) => e.ref).filter(Boolean), "SQL Editor"));
+function histSelectionBar() {
+  const es = pickedHist();
+  const n = es.length;
+  const s2 = es.filter((e) => e.ref).length;  // SingleStore entries (Compare / Save / → Workload)
+  const sas = n - s2;
+  const busy = hist.busy;
+  return S2.selectionBar({ count: n, label: "Selected history entries", actions: [
+    { label: s2 <= 4 ? `Compare ${Math.max(2, s2)}` : "Compare", kind: "primary", disabled: s2 < 2 || s2 > 4,
+      why: s2 < 2 ? (sas ? "Compare: SAS runs aren't SingleStore SQL; select at least two SingleStore statements." : "Compare: select one more.")
+        : s2 > 4 ? "Compare takes 2 to 4 statements." : sas ? `Compare leaves out ${sas} SAS run${sas === 1 ? "" : "s"}.` : null,
+      title: "Open Query History's Compare tab with these statements side by side (figures, plans, Run all)", onclick: () => compareHist() },
+    { label: "☆ Save", busy: busy === "save", disabled: !s2, why: s2 ? null : "Save: SAS runs aren't SingleStore SQL.",
+      title: "Save the selected statements (Query History → Saved); those already saved stay as they are", onclick: () => saveHist(es) },
+    { label: "Copy", busy: busy === "copy", title: "Copy the full SQL of the selected statements, each under a -- line (time, connection, database)", onclick: () => copyHist() },
+    { label: "→ Workload", busy: busy === "workload", disabled: !s2, why: s2 ? null : "→ Workload: SAS runs aren't SingleStore SQL.",
+      title: "A new workload of the selected statements (plain reads with their values; writes, SAS EP calls and cut SQL are left out)",
+      onclick: () => workloadHist() },
+  ], onClear: () => { hist.sel.clear(); renderHistory(); } });
+}
+
 // Made once, so typing in it survives re-renders.
 const histFilter = h("input", { class: "s2-input", type: "search", placeholder: "Filter by SQL, database, file or tab…", "aria-label": "Filter history",
   oninput: (ev) => { hist.search = ev.target.value; clearTimeout(hist.timer); hist.timer = setTimeout(() => loadHistory(), 250); } });
@@ -3007,7 +3084,7 @@ function renderHistory() {
 
   const clearBtn = h("button", { class: "s2-btn danger", disabled: !state.historyCount, onclick: async () => {
     if (!(await S2.confirmDanger({ title: "Clear the SQL history?", detail: `All ${state.historyCount} statements are removed from the editor's history. This can't be undone.`, confirmLabel: "Clear history" }))) return;
-    try { await S2.callTool("sql_editor_history_clear", {}); } catch (err) { S2.toast(`Couldn't clear: ${cleanError(err).message}`, "err"); }
+    try { await S2.callTool("sql_editor_history_clear", {}); hist.sel.clear(); } catch (err) { S2.toast(`Couldn't clear: ${cleanError(err).message}`, "err"); }
     loadHistory();
   } }, "Clear…");
   const items = hist.entries.map((e) => {
@@ -3018,8 +3095,13 @@ function renderHistory() {
       try { fn(await historySql(e)); } catch (err) { S2.toast(cleanError(err).message, "err"); }
     } }, label);
     const from = e.file ? baseOf(e.file) : e.tab;
-    return h("div", { class: "sq-hitem" },
+    const picked = hist.sel.has(e.id);
+    const saved = Boolean(e.stmt) && hist.saved.has(e.stmt);
+    return h("div", { class: `sq-hitem${picked ? " picked" : ""}`, "data-id": e.id },
       h("div", { class: "top" },
+        h("input", { type: "checkbox", class: "pick", checked: picked, "aria-label": `Select history entry ${e.id}`,
+          title: e.ref ? "Select (Compare, Save, Copy, → Workload)" : "Select (Copy only: a SAS run isn't SingleStore SQL, so it isn't compared, saved or replayed)",
+          onchange: (ev) => setHistSel([e], ev.target.checked) }),
         h("span", { title: new Date(e.t * 1000).toLocaleString() }, ago(e.t)),
         S2.engineChip(S2.engineOf(e.language), e.connection ?? null, { verb: "Ran" }),
         S2.pushdownChip(e.pushdown),
@@ -3031,6 +3113,9 @@ function renderHistory() {
         e.ms != null ? h("span", {}, `${fmt.number(e.ms, 1)} ms`) : null,
         e.sql_truncated ? h("span", { class: "warn", title: "Statements over 20,000 characters are kept cut off" }, "too long to keep in full") : null,
         h("span", { class: "s2-spacer" }),
+        e.ref ? h("button", { class: `s2-btn${saved ? " saved" : ""}`, disabled: Boolean(hist.busy), "aria-pressed": String(saved),
+          title: saved ? "Saved in Query History → Saved: click to remove it there" : "Save this statement (Query History → Saved)",
+          onclick: () => (saved ? unsaveHist(e) : saveHist([e])) }, saved ? "★ Saved" : "☆ Save") : null,
         act("Insert", "Insert this statement at the cursor", insertBlock),
 
         act("Run", "Run this statement again (in its database, as the language it ran as)", (sql) => {
@@ -3048,10 +3133,14 @@ function renderHistory() {
       e.error ? h("div", { class: "err", title: e.error }, e.error) : null);
   });
   histPanel.replaceChildren(...[
-    h("div", { class: "row" }, h("strong", {}, "Run history"), histFilter,
+    h("div", { class: "row" },
+      S2.pickAllBox({ shown: hist.entries.length, picked: pickedHist().length, label: "Select all history entries shown",
+        title: "Select every statement listed (the entries the filter shows)", onchange: (on) => setHistSel(hist.entries, on) }),
+      h("strong", {}, "Run history"), histFilter,
       h("span", { class: "s2-muted" }, `${fmt.number(state.historyCount)} kept (last 500)`),
       h("span", { class: "s2-spacer" }), clearBtn,
       h("button", { class: "s2-btn ghost", onclick: () => toggleHistory(false) }, "Close")),
+    histSelectionBar(),
     h("div", { class: "list" }, items.length ? items
       : h("div", { class: "item m" }, hist.search ? "Nothing matches" : "Statements you run appear here.")),
     hist.more ? h("div", { class: "row" }, h("button", { class: "s2-btn ghost", onclick: () => loadHistory({ append: true }) }, "Load more")) : null,

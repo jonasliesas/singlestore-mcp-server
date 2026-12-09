@@ -718,8 +718,19 @@ def sql_editor_tab_reorder(order: list[str]) -> CallToolResult:
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
 def sql_editor_history(search: str = "", limit: int = 100, before_id: int | None = None) -> CallToolResult:
-    """The SQL Editor's run history, newest first (SQL cut to a preview; full text with sql_editor_history_entry)."""
+    """The SQL Editor's run history, newest first (SQL cut to a preview; full text with sql_editor_history_entry).
+    Each SingleStore entry carries ``ref`` ({"editor": id}: Compare, Save and → Workload take its SQL from the
+    server's copy) and ``stmt`` (its saved-statement key); ``saved_keys`` are the keys saved (★) now."""
+    from .. import saved_sql
+
     data = editor_state.list_history(search, limit, before_id)
+    full = editor_state.history_entries([e["id"] for e in data["entries"] if not e.get("language") and "id" in e])
+    for e in data["entries"]:
+        f = full.get(e.get("id"))
+        if f:
+            e["ref"] = {"editor": e["id"]}
+            e["stmt"] = saved_sql.key_of(f["sql"], f.get("database"))
+    data["saved_keys"] = saved_sql.keys()
     return tool_result(f"{len(data['entries'])} of {data['matches']} statement(s)", data)
 
 
