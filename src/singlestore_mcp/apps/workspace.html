@@ -681,12 +681,15 @@ async function createFrame(view, handoff) {
   } else if (view === "workload") {
     // One statement (Query History's "Add to workload") or several (the SQL Editor's "→ Workload").
     if (handoff?.sql || handoff?.statements) f.pending.push({ ...handoff, type: "s2-set-sql" });
+    // "Open Workload" after → Workload in Query History / the Cluster Monitor: open on that workload.
+    else if (handoff?.select_workload) f.args = { name: handoff.select_workload };
   } else if (view === "security") {
     if (handoff?.tab) f.args = { tab: handoff.tab };
   } else if (view === "history") {
     // The SQL Editor's "Find in Query History" (SAS pushdown): open with the search filled in, or on the
     // statement's plan-cache entry (``plan``) when only the plan cache knows it.
-    if (handoff?.search || handoff?.plan) f.pending.push({ ...handoff, type: "s2-set-sql" });
+    // The Cluster Monitor's Compare: the statements (refs the server resolves) open in the Compare tab.
+    if (handoff?.search || handoff?.plan || handoff?.compare) f.pending.push({ ...handoff, type: "s2-set-sql" });
   } else if (view === "schema") {
     // A table from the command palette or Home; else the table / database the Workspace was opened with.
     const pick = handoff?.table ? handoff : ws.args;

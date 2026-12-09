@@ -124,6 +124,8 @@ query_history_comparison,read,,reads only
 query_history_comparison_delete,confirm,,"deletes saved statements, tests, workloads or their runs"
 query_history_comparison_rename,do,,renames a saved comparison in this Studio
 query_history_comparison_save,do,,saves a comparison in this Studio (nothing runs)
+query_history_statements,read,,reads only
+query_history_workload_create,do,,saves a workload or a test in this Studio (nothing runs)
 query_history_data,read,,reads only
 query_history_event,read,,reads only
 query_history_plan_tuning,read,,reads only
@@ -169,6 +171,7 @@ saved_sql_list,read,,reads only
 saved_sql_remove,confirm,,"deletes saved statements, tests, workloads or their runs"
 saved_sql_restore_trace,confirm,,sets the cluster's event trace back
 saved_sql_save,do,,saves a workload or a test in this Studio (nothing runs)
+saved_sql_save_many,do,,saves a workload or a test in this Studio (nothing runs)
 saved_sql_test,read,,reads only
 saved_sql_test_workload,read,,reads only
 schema_explorer,read,,reads only

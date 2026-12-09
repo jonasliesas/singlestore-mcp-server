@@ -246,6 +246,22 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--s2-r
 .s2-danger-sql { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--s2-fs-xs); }
 .s2-danger-typed { display: flex; flex-direction: column; gap: 4px; font-size: var(--s2-fs-xs); }
 .s2-danger-btns { display: flex; justify-content: flex-end; gap: 8px; }
+/* S2.askText: the same dialog for a name (not destructive: an info-coloured top). */
+.s2-ask-dlg { border-top-color: var(--s2-info); }
+.s2-ask-dlg label { display: flex; flex-direction: column; gap: 4px; font-size: var(--s2-fs-xs); }
+
+/* Row selection (S2.pickCell / S2.pickAllHead / S2.selectionBar): the same look in every table that has it (Query
+   History's lists and tests, the Cluster Monitor's Queries tab): a checkbox column at the far left, picked rows
+   highlighted, and an action bar above the table while anything is selected (it stays in view when the page scrolls). */
+.s2-table th.pick, .s2-table td.pick { width: 22px; padding-right: 0; cursor: default; }
+.s2-table td.pick input, .s2-table th.pick input, .s2-pick-box { margin: 0; cursor: pointer; }
+.s2-table td.pick input:disabled { cursor: not-allowed; }
+.s2-table tr.picked td { background: var(--s2-info-bg); }
+.s2-selbar { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--s2-border); border-radius: var(--s2-radius);
+  background: var(--s2-info-bg); }
+.s2-selbar-n { margin-right: 4px; }
+.s2-selbar-note { color: var(--s2-text-2); font-size: var(--s2-fs-xs); }
 
 /* S2.tableActions: Export CSV + Ask Claude next to a table of data. */
 .s2-table-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }

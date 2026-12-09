@@ -1212,7 +1212,8 @@ def _ep_lines(ep: dict[str, Any] | None) -> list[str]:
 
 
 @apps.tool(resource_uri=URI, title="Query History", annotations=READ_ONLY)
-def query_history(min_seconds: float = 1.0, hours: float | None = None, tab: str = "queries") -> CallToolResult:
+def query_history(min_seconds: float = 1.0, hours: float | None = None, tab: str = "queries",
+                  compare: list[dict[str, Any]] | None = None) -> CallToolResult:
     """Open the Query History: every finished query on the cluster with its runtime, user, database and
     result, filtered by minimum runtime (1 s and up). Select a query in the app for tuning recommendations.
 
@@ -1225,14 +1226,20 @@ def query_history(min_seconds: float = 1.0, hours: float | None = None, tab: str
         hours: Only the last N hours (default: everything in the history).
         tab: "queries" (default), "trends" (daily / hourly load, failures and p95 from a local copy of the history
             kept across the cluster's ring buffer, plus queries that got slower), "usage" (most used tables and
-            most active users), "advisor" (table-design advice from the whole history) or "saved" (saved statements and saved comparisons) or "tests" (test captures: every statement that ran during a short test period, and comparing two tests).
+            most active users), "advisor" (table-design advice from the whole history) or "saved" (saved statements and saved comparisons) or "tests" (test captures: every statement that ran during a short test period, and comparing two tests),
+            "compare" (comparisons of 2-4 statements).
+        compare: Leave out (the views' hand-off: statements to open in the Compare tab, as the views name them).
 
     The result includes ``browser_url``: post it as a clickable link right under the app.
     """
-    tab = tab if tab in ("advisor", "trends", "usage", "saved", "tests") else "queries"
+    tab = tab if tab in ("advisor", "trends", "usage", "saved", "tests", "compare") else "queries"
+    refs = [r for r in compare or [] if isinstance(r, dict)][:4]
+    if refs:
+        tab = "compare"
     full = collect(int(max(1.0, min_seconds) * 1000), hours)
-    data = {**_first_slice(full), "tab": tab}
-    args = {"min_seconds": min_seconds, **({"hours": hours} if hours else {}), **({"tab": tab} if tab != "queries" else {})}
+    data = {**_first_slice(full), "tab": tab, **({"compare": refs} if refs else {})}
+    args = {"min_seconds": min_seconds, **({"hours": hours} if hours else {}), **({"tab": tab} if tab != "queries" else {}),
+            **({"compare": refs} if refs else {})}
     return tool_result(with_browser_link(_summary(full), data, "query_history", args), data)
 
 
@@ -1530,7 +1537,7 @@ def _saved_overview() -> dict[str, Any]:
                    f"at {pend.get('at') or '?'}")
     return {"items": saved_sql.items(), "tests": saved_sql.tests(), "comparisons": saved_sql.comparisons(), "capture": saved_sql.status(),
             "sas_runs": saved_sql.running_windows(), "pending_restore": pend, "restore_error": problem, "keys": saved_sql.keys(),
-            "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S}
+            "full_max_s": saved_sql.FULL_MAX_S, "plain_max_s": saved_sql.PLAIN_MAX_S, "max_tests": saved_sql.MAX_TESTS}
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)

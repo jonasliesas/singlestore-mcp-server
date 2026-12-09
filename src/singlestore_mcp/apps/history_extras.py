@@ -93,6 +93,18 @@ def _resolve(ref: dict[str, Any]) -> dict[str, Any]:
     from . import query_history as qh
 
     ref = ref or {}
+    if ref.get("monitor"):
+        from . import cluster_monitor
+
+        st = cluster_monitor.shown_statement(str(ref["monitor"]))
+        if not st:
+            raise LookupError("The Cluster Monitor no longer has that statement (the server restarted?): select it there again.")
+        plan = st["kind"] == "plan"
+        where = f"{st.get('node') or st.get('node_id')}" + ("" if plan else f", conn {st.get('conn')}")
+        return {"from": "monitor", "label": f"Cluster Monitor ({'plan cache' if plan else 'running'}, {where})", "sql": st["sql"],
+                "database": st.get("database"), "parameterized": plan,
+                "stmt": ref.get("stmt") or st.get("stmt") or history_store.statement_key(st["sql"], st.get("database"), parameterized=plan),
+                "truncated": False, "user": st.get("user")}
     if ref.get("comparison"):
         c = saved_sql.comparison(str(ref["comparison"]))
         stmts = (c or {}).get("statements") or []
@@ -333,7 +345,8 @@ def compare_key(refs: list[dict[str, Any]]) -> str:
     import hashlib
     import json
 
-    canon = [{k: ref[k] for k in ("key", "plan_key", "saved", "comparison", "n") if ref.get(k) is not None} for ref in (r or {} for r in refs or [])]
+    canon = [{k: ref[k] for k in ("key", "plan_key", "saved", "comparison", "n", "monitor") if ref.get(k) is not None}
+             for ref in (r or {} for r in refs or [])]
     return "compare:" + hashlib.sha256(json.dumps(canon, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -433,6 +446,115 @@ def query_history_ask_compare(refs: list[dict[str, Any]], question: str | None =
     key = compare_key(refs)
     started = qh._ask_in_app(key, compare_prompt(d, job, question), profile, retry_key=f"{key}\n{question or ''}\n{job_id or ''}")
     return tool_result("Claude is looking at the comparison.", {"started": True, "already_running": not started, "key": key})
+
+
+# --------------------------------------------------------------- actions on selected rows (Query History, Cluster Monitor)
+# The rows the user ticked, named by the same refs as Compare (+ {"monitor": id}, a statement the Cluster Monitor
+# showed): their full SQL for Copy, saved (★) in one go, or made into a workload. The server reads the SQL itself.
+
+MAX_SELECTED = 200
+
+
+def _resolve_many(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each ref resolved ({"error": …} instead when it is gone), in order; run refs read concurrently."""
+    if not isinstance(refs, list) or not refs:
+        raise ValueError("Select at least one statement.")
+    if len(refs) > MAX_SELECTED:
+        raise ValueError(f"At most {MAX_SELECTED} statements at a time.")
+
+    def one(ref: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return _resolve(ref)
+        except (LookupError, ValueError) as exc:
+            return {"error": str(exc)}
+    out: list[dict[str, Any]] = []
+    for i in range(0, len(refs), 8):  # at most 8 reads at a time (a run's SQL is one read of the trace)
+        out += db.parallel(*[(lambda r=r: one(r)) for r in refs[i:i + 8]])
+    return out
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def query_history_statements(refs: list[dict[str, Any]]) -> CallToolResult:
+    """The full SQL of selected statements (Copy): [{sql, database, label, parameterized} | {error}] in the order given."""
+    out = [{k: s.get(k) for k in ("sql", "database", "label", "parameterized", "truncated", "error") if s.get(k) is not None}
+           for s in _resolve_many(refs)]
+    ok = sum(1 for s in out if "sql" in s)
+    return tool_result(f"{ok} statement(s)" + (f", {len(out) - ok} gone" if ok < len(out) else ""), {"statements": out})
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+def saved_sql_save_many(refs: list[dict[str, Any]], source: str = "") -> CallToolResult:
+    """Save (★) the selected statements; those already saved stay as they are. A ref may carry ``stats`` (runs, avg_ms,
+    ms, user) to keep with the statement. Returns the counts and the saved keys."""
+    have = set(saved_sql.keys())
+    saved = already = 0
+    failed: list[str] = []
+    for ref, s in zip(refs, _resolve_many(refs)):
+        if s.get("error") or not (s.get("sql") or "").strip():
+            failed.append(s.get("error") or "no SQL")
+            continue
+        key = saved_sql.key_of(s["sql"], s.get("database"))
+        if key in have:
+            already += 1
+            continue
+        stats = (ref or {}).get("stats")
+        saved_sql.add(s["sql"], s.get("database"), source or s.get("label") or "", stats=stats if isinstance(stats, dict) else None)
+        have.add(key)
+        saved += 1
+    text = f"{saved} saved, {already} already saved" + (f", {len(failed)} not found" if failed else "")
+    return tool_result(text, {"saved": saved, "already": already, "failed": failed[:20], "keys": saved_sql.keys()})
+
+
+def workload_from_refs(refs: list[dict[str, Any]], name: str, per_minute: float = 6) -> dict[str, Any]:
+    """A new saved workload of the selected statements: plain reads with their values (the workload rule); left out,
+    with the reason: plan cache text (^ / @ placeholders), cut SQL, SAS EP calls, writes, repeats and statements that
+    are gone. An existing workload of that name is never replaced."""
+    from .. import workload as wl
+    from . import query_history as qh
+
+    name = (name or "").strip()
+    try:
+        wl.get(name)
+    except LookupError:
+        pass
+    else:
+        raise ValueError(f"A workload named {name!r} already exists: pick another name.")
+    stmts: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for s in _resolve_many(refs):
+        head = " ".join((s.get("sql") or "").split())[:120]
+        why = s.get("error") or _why_not(s, "run")
+        if not why and s["stmt"] in seen:
+            why = "the same statement is already in the workload"
+        if why:
+            skipped.append({"sql": head, "reason": why})
+            continue
+        seen.add(s["stmt"])
+        sql = qh._strip(s["sql"])
+        label = " ".join(history_store.strip_comments(sql).split())[:40]
+        stmts.append({"id": f"s{len(stmts) + 1}", "name": f"{len(stmts) + 1}. {label}", "sql": sql, "database": s.get("database"),
+                      "per_minute": per_minute, "enabled": True})
+    if not stmts:
+        reasons = "; ".join(sorted({x["reason"] for x in skipped}))
+        raise ValueError(f"None of the selected statements can be replayed: {reasons}")
+    if len(stmts) > wl.MAX_STATEMENTS:
+        skipped += [{"sql": " ".join(x["sql"].split())[:120], "reason": f"a workload has at most {wl.MAX_STATEMENTS} statements"}
+                    for x in stmts[wl.MAX_STATEMENTS:]]
+        stmts = stmts[:wl.MAX_STATEMENTS]
+    w = wl.save({"name": name, "description": "Made from statements selected in the Query History / Cluster Monitor.",
+                 "statements": stmts, "settings": {}})
+    return {"workload": w["name"], "statements": len(w["statements"]), "skipped": skipped}
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+def query_history_workload_create(refs: list[dict[str, Any]], name: str) -> CallToolResult:
+    """Save a new workload (Workload view) of the selected statements, each 6 times a minute (change it there):
+    plain reads only; plan cache text, cut SQL, SAS EP calls and writes are left out with the reason. Nothing runs."""
+    d = workload_from_refs(refs, name)
+    left = f"; {len(d['skipped'])} left out" if d["skipped"] else ""
+    return tool_result(f"Workload {d['workload']!r} saved with {d['statements']} statement(s){left}.",
+                       {**d, "skipped": d["skipped"][:50]})
 
 
 def _compare_summary(job: dict[str, Any]) -> str:

@@ -335,6 +335,54 @@ def collect(include_internal: bool = False) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Statements the monitor showed, kept server-side by a short id (the rows' ``ref``), so Query History's Compare,
+# Save, Copy and → Workload take the SQL from the server's own read (process list / plan cache), never from text the
+# page sends: Compare's Run all executes it. The id is a hash of where and what (node, connection, database, SQL), so
+# the same statement keeps its id across refreshes. Only in this process (a restart forgets them: show again).
+# ---------------------------------------------------------------------------
+
+_SHOWN_MAX = 2000
+_shown: dict[str, dict[str, Any]] = {}
+_shown_lock = threading.Lock()
+
+
+def _shown_id(kind: str, row: dict[str, Any]) -> str:
+    import hashlib
+
+    where = f"{kind}\n{row.get('node_id')}\n{row.get('id') if kind == 'run' else ''}\n{row.get('database') or ''}\n"
+    return hashlib.sha256((where + (row.get("sql") or "")).encode("utf-8")).hexdigest()[:16]
+
+
+def remember_shown(data: dict[str, Any]) -> dict[str, Any]:
+    """Give each running query with SQL and each recent statement a ``ref`` ({"monitor": id}) and keep its SQL."""
+    keep: list[tuple[str, dict[str, Any]]] = []
+    for kind, rows in (("run", data.get("queries") or []), ("plan", data.get("recent") or [])):
+        for r in rows:
+            if not r.get("sql"):
+                continue
+            sid = _shown_id(kind, r)
+            r["ref"] = {"monitor": sid}
+            keep.append((sid, {"kind": kind, "sql": r["sql"], "database": r.get("database") or None, "node": r.get("node"),
+                               "node_id": r.get("node_id"), "conn": r.get("id") if kind == "run" else None,
+                               "user": r.get("user") if kind == "run" else None, "stmt": r.get("stmt"),
+                               "parameterized": kind == "plan"}))
+    with _shown_lock:
+        for sid, entry in keep:
+            _shown.pop(sid, None)
+            _shown[sid] = entry  # newest last
+        while len(_shown) > _SHOWN_MAX:
+            _shown.pop(next(iter(_shown)))
+    return data
+
+
+def shown_statement(sid: str) -> dict[str, Any] | None:
+    """A statement the monitor showed (see remember_shown), or None when this process no longer has it."""
+    with _shown_lock:
+        entry = _shown.get(str(sid))
+        return dict(entry) if entry else None
+
+
 def _summary(data: dict[str, Any]) -> str:
     lines = [f"{len(data['nodes'])} node(s) (shown in the Cluster Monitor app):"]
     for n in data["nodes"]:
@@ -376,7 +424,7 @@ def cluster_monitor(tab: Literal["overview", "health", "queries", "memory", "dis
     The result includes ``browser_url``, which opens this view full-window in
     the user's browser: post it as a clickable link right under the app.
     """
-    data = collect()
+    data = remember_shown(collect())
     data["tab"] = tab
     data["refresh_s"] = settings_store.cluster_refresh_s()
     summary = with_browser_link(_summary(data), data, "cluster_monitor", {"tab": tab} if tab != "overview" else {})
@@ -419,7 +467,7 @@ def _model_slice(data: dict[str, Any]) -> dict[str, Any]:
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
 def cluster_monitor_data(include_internal: bool = False) -> CallToolResult:
     """Refresh data (including CPU history) for the Cluster Monitor app."""
-    data = collect(include_internal)
+    data = remember_shown(collect(include_internal))
     data["history"] = history()
     data["history_seconds"] = _HISTORY_SECONDS
     data["refresh_s"] = settings_store.cluster_refresh_s()

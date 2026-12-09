@@ -63,18 +63,20 @@ def test_select_all_and_kill_asks_first_then_reports_per_row(ui, studio) -> None
     page, errors = ui
     calls = _calls(page)
     f = _open(page, studio)
-    # The Studio's own read is listed (Show Studio's own queries) but can't be picked.
+    # The Studio's own read is listed (Show Studio's own queries) and can be selected (Copy, Save …), but never killed.
     f.get_by_text("Show Studio's own queries", exact=False).click()
     assert wait_js(f, f"!!{ROW.format('1:79')}", 10), text(f)[:800]
-    assert f.evaluate(f"{ROW.format('1:79')}.querySelector('td.pick input').disabled")
+    assert not f.evaluate(f"{ROW.format('1:79')}.querySelector('td.pick input').disabled")
 
-    # Select all: the two user queries, not the own one; the header box and the buttons follow.
+    # Select all: all three shown; Kill only counts the two user queries. The bar goes when nothing is selected.
     f.get_by_label("Select all running queries shown").check()
-    assert wait_js(f, f"{PICKED} === 2", 5)
-    assert f.get_by_role("button", name="Kill selected (2)").is_enabled()
+    assert wait_js(f, f"{PICKED} === 3", 5)
+    bar = f.get_by_role("toolbar", name="Selected queries")
+    assert "3 selected" in bar.inner_text()
+    assert bar.get_by_role("button", name="Kill 2").is_enabled()
     f.get_by_label("Select all running queries shown").uncheck()
     assert wait_js(f, f"{PICKED} === 0", 5)
-    assert f.get_by_role("button", name="Kill selected (0)").is_disabled()
+    assert bar.count() == 0
     f.get_by_label("Select connection 77 on", exact=False).check()
     assert wait_js(f, "document.querySelector('.cm-q th.pick input').indeterminate", 5)
     f.get_by_label("Select connection 78 on", exact=False).check()
@@ -84,7 +86,7 @@ def test_select_all_and_kill_asks_first_then_reports_per_row(ui, studio) -> None
     assert f.evaluate(PICKED) == 2
 
     # Kill asks first, listing what it kills; Cancel sends nothing and keeps the selection.
-    f.get_by_role("button", name="Kill selected (2)").click()
+    bar.get_by_role("button", name="Kill 2").click()
     assert wait_js(f, "!!document.querySelector('.s2-danger-dlg')", 5)
     dlg = f.locator(".s2-danger-dlg").inner_text()
     assert "conn 77" in dlg and "conn 78" in dlg and "KILL QUERY 78 2" in dlg and "etl" in dlg, dlg
@@ -94,7 +96,7 @@ def test_select_all_and_kill_asks_first_then_reports_per_row(ui, studio) -> None
     assert f.evaluate(PICKED) == 2
 
     # Confirm: both are killed (after the server's same-statement check), leave the list and are shown as killed.
-    f.get_by_role("button", name="Kill selected (2)").click()
+    bar.get_by_role("button", name="Kill 2").click()
     f.locator(".s2-danger-dlg .s2-danger-ok").click()
     assert wait_js(f, "document.querySelectorAll('.cm-kill-res').length >= 2", 10), text(f)[:1200]
     kill = [c for c in calls if c.get("name") == "cluster_monitor_kill"]
@@ -121,7 +123,7 @@ def test_copy_row_and_copy_selected_put_the_full_sql_on_the_clipboard(ui, studio
     assert not f.evaluate("document.querySelector('.cm-q tr[data-key=\"2:78\"]').classList.contains('open')")
 
     f.get_by_label("Select all running queries shown").check()
-    f.get_by_role("button", name="Copy selected (2)").click()
+    f.get_by_role("toolbar", name="Selected queries").get_by_role("button", name="Copy").click()
     assert wait_js(page, "navigator.clipboard.readText().then((t) => t.includes(\"region = 'north'\") && t.includes('END_OF_LONG_SQL')"
                          " && t.includes('conn 77') && t.includes('conn 78'))", 5)
     assert not errors.drain()
@@ -169,8 +171,9 @@ def test_filters_like_query_history(ui, studio) -> None:
     assert "Running now (1 of 2)" in text(f)
     assert "the plan cache doesn't record who ran" in text(f)
     f.get_by_label("Select all running queries shown").check()
-    assert f.get_by_role("button", name="Kill selected (1)").is_enabled()
-    f.get_by_role("button", name="Clear selection").click()
+    bar = f.get_by_role("toolbar", name="Selected queries")
+    assert "1 selected" in bar.inner_text() and bar.get_by_role("button", name="Kill 1").is_enabled()
+    bar.get_by_role("button", name="Clear").click()
 
     # Clear filters; then the time filter (running ≥ 1 min) and the type / database / source choices.
     f.get_by_role("button", name="Clear filters").click()

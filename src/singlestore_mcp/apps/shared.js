@@ -566,6 +566,94 @@ S2.confirmDanger = function ({ title, detail = null, sql = null, confirmLabel = 
   });
 };
 
+// One line of text (a name) in the same kind of dialog: resolves the trimmed text, or null on Cancel / Escape / a click
+// outside. ``check(text)`` returns why the text won't do (shown, OK disabled) or nothing.
+//   const name = await S2.askText({ title: "New workload", label: "Name", value: "Monitor 10:42", confirmLabel: "Create" });
+S2.askText = function ({ title, detail = null, label = "Name", value = "", confirmLabel = "OK", check = null } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      close();
+      layer.remove();
+      resolve(answer);
+    };
+    const why = S2.h("div", { class: "s2-small s2-muted", role: "status" });
+    const problem = () => (input.value.trim() ? (check ? check(input.value.trim()) || "" : "") : "Type a name");
+    const update = () => { const p = problem(); ok.disabled = Boolean(p); why.textContent = input.value.trim() ? p : ""; };
+    const ok = S2.h("button", { class: "s2-btn primary s2-ask-ok", onclick: () => { if (!problem()) finish(input.value.trim()); } }, confirmLabel);
+    const cancel = S2.h("button", { class: "s2-btn", onclick: () => finish(null) }, "Cancel");
+    const input = S2.h("input", { class: "s2-input", value, spellcheck: "false", autocomplete: "off", "aria-label": label, oninput: update,
+      onkeydown: (e) => { if (e.key === "Enter" && !problem()) { e.preventDefault(); finish(input.value.trim()); } } });
+    const panel = S2.h("div", { class: "s2-danger-dlg s2-ask-dlg" },
+      S2.h("h2", { class: "s2-modal-title" }, title),
+      detail ? S2.h("div", { class: "s2-danger-detail" }, detail) : null,
+      S2.h("label", {}, S2.h("span", {}, label), input), why,
+      S2.h("div", { class: "s2-danger-btns" }, cancel, ok));
+    const layer = S2.h("div", { class: "s2-danger-layer", onpointerdown: (e) => { if (e.target === layer) finish(null); } }, panel);
+    document.body.append(layer);
+    update();
+    const close = S2.modal(panel, { label: title, onClose: () => finish(null), focus: () => { input.select(); return input; } });
+  });
+};
+
+// ---- Row selection: one look and behaviour wherever rows can be ticked (Query History's lists and tests, the Cluster
+// Monitor's Queries tab). A checkbox column at the far left (td / th "pick"; a click on it doesn't open the row), a
+// header box that ticks every row shown (indeterminate when some are), picked rows highlighted (tr "picked", the
+// caller's class), and S2.selectionBar above the table while anything is selected: "N selected", the view's actions,
+// Clear. The view keeps the selection itself (across refreshes and re-renders) and acts only on the rows it shows.
+S2.pickCell = function ({ checked = false, disabled = false, label, title, onchange }) {
+  return S2.h("td", { class: "pick", onclick: (e) => e.stopPropagation() },
+    S2.h("input", { type: "checkbox", checked, disabled, "aria-label": label, title, onchange: (e) => onchange(e.target.checked) }));
+};
+S2.pickAllBox = function ({ shown, picked, label = "Select all rows shown", title, onchange }) {
+  const box = S2.h("input", { type: "checkbox", class: "s2-pick-box", checked: shown > 0 && picked >= shown, disabled: !shown,
+    "aria-label": label, title: title ?? label, onchange: (e) => onchange(e.target.checked) });
+  box.indeterminate = picked > 0 && picked < shown;
+  return box;
+};
+S2.pickAllHead = (opts) => S2.h("th", { class: "pick" }, S2.pickAllBox(opts));
+// actions: [{label, title, onclick, kind ("primary" | "danger"), disabled, why (said next to it while disabled), busy}]
+S2.selectionBar = function ({ count, actions = [], onClear, label = "Actions on the selected rows", noun = "selected", cls = "", extra = null }) {
+  if (!count) return null;
+  const notes = [];
+  const btns = actions.filter(Boolean).map((a) => {
+    if (a.disabled && a.why) notes.push(a.why);
+    return S2.h("button", { class: `s2-btn${a.kind ? ` ${a.kind}` : ""}`, disabled: Boolean(a.disabled || a.busy),
+      title: (a.disabled && a.why) || a.title || "", onclick: (e) => { e.stopPropagation(); a.onclick(e); } },
+      a.busy ? S2.h("span", { class: "s2-spinner" }) : null, a.label);
+  });
+  return S2.h("div", { class: `s2-selbar ${cls}`.trim(), role: "toolbar", "aria-label": label },
+    S2.h("strong", { class: "s2-selbar-n" }, `${count} ${noun}`), extra, btns,
+    notes.length ? S2.h("span", { class: "s2-selbar-note" }, notes.join(" ")) : null,
+    S2.h("span", { class: "s2-spacer" }),
+    onClear ? S2.h("button", { class: "s2-btn ghost", title: "Untick every row", onclick: onClear }, "Clear") : null);
+};
+// Open the Workload view on a workload: a Workspace view, or its own browser tab.
+S2.openWorkload = (name) => (S2.embedded() ? S2.openView("workload", { select_workload: name }) : S2.openAppInBrowser("workload", { name }));
+// "→ Workload" on selected statements (Query History, Cluster Monitor): asks for a name, the server makes the workload
+// from the statements it holds (refs; plain reads with their values only) and says what it left out; then offers to
+// open it. Resolves the tool's result, or null when cancelled.
+const WORKLOAD_NAME = /^[\w][\w .-]{0,59}$/;
+S2.workloadFromSelection = async function (refs, from) {
+  const d = new Date(), p2 = (x) => String(x).padStart(2, "0");
+  const name = await S2.askText({ title: `New workload of ${refs.length} statement${refs.length === 1 ? "" : "s"}`,
+    detail: "Each plain read (SELECT / WITH with its values) runs 6 times a minute; change the rates and settings in the Workload view. "
+      + "Plan cache text (^ / @ for the values), cut SQL, SAS EP calls and writes are left out. Nothing runs now.",
+    label: "Workload name", value: `${from} ${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}.${p2(d.getMinutes())}`,
+    confirmLabel: "Create workload", check: (t) => (WORKLOAD_NAME.test(t) ? "" : "Name: 1-60 letters, digits, spaces, '.', '-' or '_'.") });
+  if (!name) return null;
+  const r = await S2.callTool("query_history_workload_create", { refs, name });
+  const reasons = [...new Set((r.skipped ?? []).map((x) => x.reason))];
+  S2.toast(S2.h("span", {}, `Workload «${r.workload}» saved with ${r.statements} statement${r.statements === 1 ? "" : "s"}`,
+    r.skipped?.length ? ` (${r.skipped.length} left out: ${reasons.join("; ")})` : "", ". ",
+    S2.h("button", { class: "s2-btn", onclick: () => S2.openWorkload(r.workload) }, "Open Workload")), "ok");
+  return r;
+};
+// "-- …" header lines and the full SQL of each statement, for Copy of several (blank line between them).
+S2.sqlWithHeads = (items) => items.map(({ head, sql }) => `${head ? `-- ${head.replace(/\s+/g, " ")}\n` : ""}${String(sql).trim().replace(/;\s*$/, "")};`).join("\n\n");
+
 // ---- CSV export and "Ask Claude" for a table of data
 // S2.toCsv(columns, rows): RFC 4180 text (CRLF, quotes doubled) with a BOM so Excel reads UTF-8; rows are objects
 // keyed by column (or arrays). S2.exportCsvButton(name, get) and S2.tableActions({...}) give every data table the

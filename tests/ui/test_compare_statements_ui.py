@@ -2,7 +2,7 @@
 three columns with the differences against A, the figures of all three with the change against A and three plans with
 the operators not in all plans outlined; Run all asks first and Cancel sends nothing; Ask Claude answers in the card
 (the in-app Claude, faked) and Stop works; Save comparison → Saved comparisons → Open shows the snapshot → Delete asks
-first; with four picked a fifth can't be ticked.
+first; a fifth can be ticked, and then Compare says it takes 2 to 4.
 Offline: offline_studio.py with OFFLINE_COMPARE=1 (fixed runs, their full SQL, a fake EXPLAIN, stored runs, fake Claude)."""
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def test_pick_three_compare_run_ask_and_save(ui, studio) -> None:
     # Tick the single run, the grouped statement and the join: the tray shows A, B and C, Compare 3 is enabled.
     assert f.get_by_role("button", name="Compare 2").count() == 0, "no tray before anything is picked"
     _row(f, "id = 42").check()
-    assert wait_js(f, "/Tick one more row/.test(document.body.innerText)", 5)
+    assert wait_js(f, "/tick one more row/.test(document.body.innerText)", 5)
     assert f.get_by_role("button", name="Compare 2").is_disabled()
     f.locator(".qh-table tbody tr.qh-group td.pick input").check()
     _row(f, "JOIN cities").check()
@@ -174,7 +174,8 @@ def test_pick_three_compare_run_ask_and_save(ui, studio) -> None:
     assert wait_js(f, "/No saved comparisons yet/.test(document.body.innerText)", 10)
     f.get_by_role("button", name="Close the comparison").click()
 
-    # Four picked: a fifth can't be ticked; the tray shows D and Compare 4.
+    # Four picked: the bar shows D and Compare 4; a fifth can be ticked (Save, Copy, → Workload take any number), but
+    # then Compare says it takes 2 to 4.
     f.get_by_role("tab", name="Queries").click()
     f.get_by_role("button", name="Clear", exact=True).click()
     assert wait_js(f, "!!document.querySelector('.qh-table tbody tr.qh-group')", 10)
@@ -187,6 +188,9 @@ def test_pick_three_compare_run_ask_and_save(ui, studio) -> None:
     assert f.get_by_role("button", name="Compare 4").is_enabled()
     f.locator(".qh-table tr.qh-group td.sql").click()
     assert wait_js(f, "document.querySelectorAll('.qh-table tr.qh-child').length === 2", 5)
-    assert f.evaluate("[...document.querySelectorAll('.qh-table td.pick input:not(:checked)')].every((i) => i.disabled)")
-    assert f.evaluate("document.querySelectorAll('.qh-table td.pick input:not(:checked)').length") >= 1
+    assert f.evaluate("[...document.querySelectorAll('.qh-table td.pick input:not(:checked)')].every((i) => !i.disabled)")
+    f.locator(".qh-table tr.qh-child td.pick input").first.check()
+    assert wait_js(f, f"{PICKED} === 5", 5)
+    assert f.locator(".qh-tray").get_by_role("button", name="Compare", exact=True).is_disabled()
+    assert "Compare takes 2 to 4 statements." in f.locator(".qh-tray").inner_text()
     assert not errors.drain()

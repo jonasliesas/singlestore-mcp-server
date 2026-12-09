@@ -638,6 +638,12 @@ function pendingAddBanner() {
 window.addEventListener("s2:set-sql", (e) => {
   const d = e.detail ?? {};
   if (d.statements?.length) { addFromEditor(d); return; }
+  // "Open Workload" after → Workload in Query History / the Cluster Monitor: show that (new) workload.
+  if (d.select_workload) {
+    if (state.dirty && state.original !== d.select_workload) S2.toast(`Save or discard this workload's changes first, then pick ${d.select_workload}`, "err");
+    else load(d.select_workload);
+    return;
+  }
   const { sql, database } = d;
   if (!sql) return;
   appendStatements([{ name: sql.replace(/\s+/g, " ").slice(0, 60), sql, per_minute: NEW_STMT(1).per_minute }], database);
