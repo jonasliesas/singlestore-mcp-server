@@ -26,6 +26,8 @@ CHANGES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentH
 # Confirming a card runs a Studio action: never sent again by itself after a dropped connection.
 RUNS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
 DELETES = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+# Keeps a question in memory for the Chat view (nothing runs; each call keeps one more)
+HANDS_OFF = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 
 register_app(URI, "chat.html", name="Chat",
              description="A conversation with Claude inside Studio: it knows what is open in the Workspace and runs "
@@ -50,19 +52,41 @@ def _result(d: dict[str, Any]) -> CallToolResult:
 
 
 @apps.tool(resource_uri=URI, title="Chat", annotations=READ_ONLY)
-def studio_chat() -> CallToolResult:
+def studio_chat(handoff: str = "") -> CallToolResult:
     """Open the Chat view: a conversation with Claude inside SAS SpeedyStore Studio (Claude Code headless, on the
     account and model chosen in Settings > Assistant). It knows what is open in the Workspace and runs Studio's own
     tools; anything that changes the cluster is a card the user confirms there.
 
     The result includes ``browser_url``, which opens this view full-window in the user's browser: post it
     as a clickable link right under the app.
+
+    Args:
+        handoff: Leave empty. (A view's Ask Claude opens the Chat with the id of its question, which the Chat then
+            sends as the user's first message of a new conversation.)
     """
     d = engine.info()
     d["chats"] = engine.listing(50)["chats"] if d["enabled"] or engine.chats_dir().is_dir() else []
+    if handoff:
+        d["prompt"] = engine.handoff_take(handoff)
+        d["handoff_gone"] = not d["prompt"]
     summary = (f"Chat: {len(d['chats'])} conversation(s); account {d['chosen_label']}" if d["enabled"]
                else f"Chat is off: {d['reason']}")
     return tool_result(with_browser_link(summary, d, "studio_chat", {}), d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=HANDS_OFF)
+@_plain
+def chat_handoff(text: str) -> CallToolResult:
+    """Ask Claude from a view without a host chat: checks that the Chat can answer now (Claude Code, the account, the
+    model server) - refused with the reason otherwise - and keeps the question for the Chat view, which sends it."""
+    return _result(engine.handoff_put(text))
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def chat_handoff_take(handoff: str) -> CallToolResult:
+    """The question a view handed to the Chat (once); empty when it is gone."""
+    text = engine.handoff_take(handoff)
+    return tool_result("taken" if text else "gone", {"prompt": text})
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)

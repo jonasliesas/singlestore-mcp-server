@@ -327,7 +327,36 @@ def _offline_security() -> None:
     sec.user_privileges = _sec_detail
 
 
+# OFFLINE_ASK=1: the Schema Explorer on SASDP.customers and the Pipeline Monitor with one failing pipeline, from fixed
+# data (for Ask Claude without a host chat: the question goes to the Chat view).
+def _offline_ask() -> None:
+    from singlestore_mcp.apps import pipeline_monitor, schema_explorer
+
+    table = {"name": "customers", "type": "BASE TABLE", "storage": "COLUMNSTORE", "reference": False, "rows": 1000,
+             "memory_bytes": 0, "disk_bytes": 4096, "size_bytes": 4096, "created": NOW, "updated": None, "altered": None,
+             "comment": None, "owner": "sas"}
+    schema_explorer.list_databases = lambda: [{"name": "SASDP", "system": False, "tables": 1, "views": 0,
+                                               "storage": {"kind": "local", "data_directory": "/data"}}]
+    schema_explorer.list_tables = lambda database: {"database": database, "tables": [table]}
+    schema_explorer._require_database = lambda database: None
+    ddl = "CREATE TABLE `customers` (\n  `id` bigint NOT NULL,\n  `name` text,\n  SHARD KEY `__SHARDKEY` (`id`),\n  SORT KEY `__SORTKEY` ()\n)"
+    schema_explorer.table_detail = lambda database, table_name: {
+        "database": database, "table": table_name, "info": table, "ddl": ddl, "ddl_error": None,
+        "keys": schema_explorer.parse_keys(ddl),
+        "columns": [{"position": 1, "name": "id", "type": "bigint(20)", "data_type": "bigint", "nullable": False, "key": "PRI",
+                     "default": None, "extra": None, "comment": None},
+                    {"position": 2, "name": "name", "type": "text", "data_type": "text", "nullable": True, "key": None,
+                     "default": None, "extra": None, "comment": None}]}
+    pipeline_monitor.collect = lambda database=None: {"database": database, "generated_at": "2026-12-05T09:00:00+00:00", "pipelines": [{
+        "database": "SASDP", "name": "orders_feed", "state": "Error", "source_type": "S3", "source": "bucket/orders/",
+        "target_table": "orders", "created_unix": 1764900000, "altered_unix": None, "last_batch": None, "recent_batches": [],
+        "progress": None, "error_count": 2,
+        "last_error": {"unix": 1764925000, "type": "Error", "message": "Leaf Error: invalid value 'abc' for column amount"}}]}
+
+
 def main() -> None:
+    if os.environ.get("OFFLINE_ASK"):
+        _offline_ask()
     if os.environ.get("OFFLINE_SECURITY"):
         _offline_security()
     if os.environ.get("OFFLINE_COMPARE"):

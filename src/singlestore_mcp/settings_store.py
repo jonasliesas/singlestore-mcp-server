@@ -152,8 +152,9 @@ SPECS: tuple[Spec, ...] = (
     # ---------------------------------------------------------------- Assistant
     Spec("assistant.account", "assistant", "Claude account",
          "Which Claude the Chat view and every Ask Claude run on: this PC's own Claude login, the company's account "
-         "(its variables in claude_accounts.json in your Studio folder, e.g. Microsoft Foundry) or a model server "
-         "named there. A conversation keeps the account it started on.",
+         "(its variables in claude_accounts.json in your Studio folder, e.g. Microsoft Foundry) or an LLM server: "
+         "an LLM on this PC or an external server (added under LLM servers below). A conversation keeps the account "
+         "it started on.",
          "text", "default", max_len=32, env="SINGLESTORE_MCP_CLAUDE_ACCOUNT", applies="next_run"),
     Spec("assistant.model", "assistant", "Model",
          "The Claude model of the Chat view and the \"balanced\" assistant (the default); a conversation can pick its "

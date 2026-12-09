@@ -24,6 +24,8 @@ cas_tables,read,,reads only
 cas_unload_table,confirm,,changes the CAS session's tables (memory on the SAS server)
 chat_confirm,never,,the chat itself: the user's own controls
 chat_delete,never,,the chat itself: the user's own controls
+chat_handoff,never,,the chat itself: the user's own controls
+chat_handoff_take,never,,the chat itself: the user's own controls
 chat_info,never,,the chat itself: the user's own controls
 chat_list,never,,the chat itself: the user's own controls
 chat_load,never,,the chat itself: the user's own controls
@@ -203,6 +205,10 @@ security_users,read,,reads only
 security_views,read,,reads only
 security_who,read,,reads only
 settings_data,read,,reads only
+settings_llm_delete,never,,the user's own preferences: changed in Settings only
+settings_llm_key,never,,the user's own preferences and secrets: changed in Settings only
+settings_llm_save,never,,the user's own preferences: changed in Settings only
+settings_llm_test,never,,the user's own preferences: tested in Settings only
 settings_reset,never,,the user's own preferences: changed in Settings only
 settings_save,never,,the user's own preferences: changed in Settings only
 sql_editor,read,,reads only

@@ -25,6 +25,17 @@
   .st-chips { display: inline-flex; gap: 4px 10px; flex-wrap: wrap; }
   .st-chips label { display: inline-flex; gap: 4px; align-items: center; font-size: var(--s2-fs-xs); }
   .st-unit { color: var(--s2-text-2); font-size: var(--s2-fs-xs); }
+  .st-llm-block { border-top: 1px solid var(--s2-border); margin-top: 6px; padding-top: 8px; }
+  .st-llm-block h3, .st-llm-form h3 { font-size: var(--s2-fs-sm, 13px); margin: 0 0 2px; }
+  .st-llm-block > .help, .st-llm-form > .sub { color: var(--s2-text-2); font-size: var(--s2-fs-xs); margin-bottom: 8px; }
+  .st-llm { border: 1px solid var(--s2-border); border-radius: var(--s2-radius-sm, 6px); padding: 7px 9px; margin: 6px 0; }
+  .st-llm .hd { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .st-llm-ep { font-size: var(--s2-fs-xs); color: var(--s2-text-2); margin: 3px 0; word-break: break-all; }
+  .st-llm-btns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  .st-test { font-size: var(--s2-fs-xs); margin: 4px 0; line-height: 1.45; }
+  .st-test.err { color: var(--s2-err, var(--s2-text)); }
+  .st-llm-form { border: 1px solid var(--s2-info); border-radius: var(--s2-radius-sm, 6px); padding: 8px 10px; margin: 8px 0; }
+  .st-llm-form .ctl input[type="url"], .st-llm-form .ctl input[type="password"] { width: 320px; }
   .st-foot { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; padding: 8px 0; background: var(--s2-bg); border-top: 1px solid var(--s2-border); }
 </style>
 </head>
@@ -34,7 +45,146 @@
 const { h } = S2;
 const root = document.getElementById("root");
 
-const state = { data: null, error: null, edits: {}, busy: false, saveError: null };
+const state = { data: null, error: null, edits: {}, busy: false, saveError: null,
+  llmForm: null, llmBusy: false, llmError: null, llmTests: {} };
+const clean = (e) => String(e?.message ?? e).replace(/^Error executing tool [\w-]+:\s*/, "");
+
+// ---- Assistant > LLM servers: an LLM on this PC or an external server (claude_accounts.json; keys in the credential
+// store - the page only learns "set" / "not set") and Test connection for the account in use or any server.
+const REACH_HELP = {
+  pc: "An LLM running on this PC (Ollama, LM Studio, vLLM, or a tunnel to a server), at http://localhost:<port>.",
+  network: "A model server elsewhere (the company's network, your own GPU), at https://… - with an API key / token if it asks for one.",
+};
+function newServer(reach) {
+  const taken = new Set((state.data?.llm?.servers ?? []).map((s) => s.account));
+  let name = reach === "pc" ? "local" : "server";
+  for (let i = 2; taken.has(name); i++) name = `${reach === "pc" ? "local" : "server"}${i}`;
+  state.llmForm = { mode: "new", reach, account: name, label: reach === "pc" ? "LLM on this PC" : "External LLM server",
+    endpoint: reach === "pc" ? "http://localhost:11434" : "https://", model: "", models: "", kind: "open",
+    needs_key: reach === "network", key: "", has_key: false, use: true };
+  state.llmError = null; render();
+  document.getElementById("llm-endpoint")?.focus();
+}
+function editServer(s) {
+  state.llmForm = { mode: "edit", reach: s.reach, account: s.account, label: s.label, endpoint: s.endpoint, model: s.model,
+    models: s.models.filter((m) => m !== s.model).join(", "), kind: s.kind, needs_key: s.needs_key, key: "", has_key: s.has_key, use: false };
+  state.llmError = null; render();
+}
+async function llmCall(tool, args, okText) {
+  state.llmBusy = true; state.llmError = null; render();
+  try {
+    const d = await S2.callTool(tool, args);
+    if (d.settings) state.data = { ...state.data, ...d };
+    if (okText) S2.toast(okText(d), "ok");
+    return d;
+  } catch (e) { state.llmError = clean(e); return null; }
+  finally { state.llmBusy = false; render(); }
+}
+async function saveServer() {
+  const f = state.llmForm;
+  const models = f.models.split(",").map((m) => m.trim()).filter(Boolean);
+  const d = await llmCall("settings_llm_save", { account: f.account.trim().toLowerCase(), endpoint: f.endpoint.trim(), model: f.model.trim(),
+    reach: f.reach, label: f.label.trim(), models, kind: f.kind, needs_key: f.needs_key, key: f.needs_key && f.key ? f.key : null, use: f.use },
+  (r) => `${r.saved.label} saved${f.use ? " and in use" : ""}`);
+  if (d) { state.llmForm = null; tellShell(); render(); testAccount(d.saved.account); }
+}
+async function testAccount(account) {
+  state.llmTests[account] = { running: true }; render();
+  try { state.llmTests[account] = await S2.callTool("settings_llm_test", { account }); }
+  catch (e) { state.llmTests[account] = { ok: false, message: clean(e) }; }
+  render();
+}
+function testLine(account) {
+  const t = state.llmTests[account];
+  if (!t) return null;
+  if (t.running) return h("div", { class: "st-test", role: "status" }, h("span", { class: "s2-spinner" }), " Testing the connection…");
+  return h("div", { class: `st-test ${t.ok ? "ok" : "err"}`, role: "status", "data-account": account },
+    h("span", { class: `s2-badge ${t.ok ? "ok" : "err"}` }, t.ok ? "OK" : "Failed"), " ", t.message,
+    t.server_models?.length && !t.ok ? h("div", { class: "s2-muted" }, `The server has: ${t.server_models.slice(0, 15).join(", ")}`) : null);
+}
+function serverForm() {
+  const f = state.llmForm;
+  const L = state.data.llm;
+  const set = (k) => (e) => { f[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value; if (k === "needs_key") render(); };
+  const field = (id, label, ctl, help) => h("div", { class: "st-row" }, h("span", { class: "lbl" }, h("label", { for: id }, label)),
+    h("div", { class: "ctl" }, ctl), help ? h("div", { class: "sub" }, help) : null);
+  // A div, not a <form>: the view's sandboxed frame has no allow-forms, so a form would never submit.
+  return h("div", { class: "st-llm-form", role: "group", "aria-label": f.mode === "new" ? "New LLM server" : `Edit ${f.label}`,
+    onkeydown: (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.type !== "checkbox" && !state.llmBusy) { e.preventDefault(); saveServer(); } } },
+    h("h3", {}, f.mode === "new" ? `New: ${f.reach === "pc" ? "LLM on this PC" : "LLM on an external server"}` : `Edit ${f.label}`),
+    h("div", { class: "sub" }, REACH_HELP[f.reach]),
+    field("llm-reach", "Where", h("select", { class: "s2-input", id: "llm-reach", disabled: state.llmBusy,
+      onchange: (e) => { f.reach = e.target.value; render(); } },
+      L.reaches.map((r) => h("option", { value: r.value, selected: r.value === f.reach }, r.label)))),
+    field("llm-name", "Name", h("input", { class: "s2-input", type: "text", id: "llm-name", value: f.account, maxlength: 32,
+      readOnly: f.mode === "edit", required: true, oninput: set("account") }),
+      "Lower case letters, digits, - and _ (how Studio and the migration app name it in claude_accounts.json)."),
+    field("llm-label", "Label", h("input", { class: "s2-input", type: "text", id: "llm-label", value: f.label, maxlength: 60, oninput: set("label") })),
+    field("llm-endpoint", "Address (URL)", h("input", { class: "s2-input", type: "url", id: "llm-endpoint", value: f.endpoint, required: true,
+      placeholder: f.reach === "pc" ? "http://localhost:11434" : "https://llm.example.com", oninput: set("endpoint") }),
+      f.reach === "pc" ? "Ollama: http://localhost:11434. Claude Code is pointed at it (ANTHROPIC_BASE_URL), so the server must offer an Anthropic-compatible API."
+        : "https only (the prompts and the key cross the network). Claude Code is pointed at it (ANTHROPIC_BASE_URL), so the server must offer an Anthropic-compatible API."),
+    field("llm-model", "Model", h("input", { class: "s2-input", type: "text", id: "llm-model", value: f.model, required: true,
+      placeholder: "e.g. qwen3:8b", oninput: set("model") }), "As the server names it (Test connection lists them). Pick one with tool use."),
+    field("llm-models", "Other models", h("input", { class: "s2-input", type: "text", id: "llm-models", value: f.models, placeholder: "optional, comma-separated", oninput: set("models") }),
+      "Offered in the Chat's model picker as well."),
+    field("llm-kind", "Model kind", h("select", { class: "s2-input", id: "llm-kind", onchange: set("kind") },
+      h("option", { value: "open", selected: f.kind === "open" }, "Open model (every action in the Chat asks you first)"),
+      h("option", { value: "claude", selected: f.kind === "claude" }, "Claude behind a gateway (as Claude)"))),
+    field("llm-needs-key", "API key", h("label", {}, h("input", { type: "checkbox", id: "llm-needs-key", checked: f.needs_key, onchange: set("needs_key") }), " The server needs an API key / token")),
+    f.needs_key ? field("llm-key", "Key", h("input", { class: "s2-input", type: "password", id: "llm-key", value: f.key, autocomplete: "off",
+      placeholder: f.has_key ? "set - leave empty to keep it" : "paste the key", oninput: set("key") }),
+      `Kept in ${L.key_store}, never in a file; this page only sees whether it is set.`) : null,
+    field("llm-use", "Use it", h("label", {}, h("input", { type: "checkbox", id: "llm-use", checked: f.use, onchange: set("use") }), " Make it the Claude account (Chat and every Ask Claude)")),
+    state.llmError ? h("div", { class: "s2-error", role: "alert" }, state.llmError) : null,
+    h("div", { class: "st-llm-btns" },
+      h("button", { class: "s2-btn primary", type: "button", disabled: state.llmBusy, onclick: saveServer },state.llmBusy ? h("span", { class: "s2-spinner" }) : null, "Save server"),
+      h("button", { class: "s2-btn", type: "button", disabled: state.llmBusy, onclick: () => { state.llmForm = null; state.llmError = null; render(); } }, "Cancel")));
+}
+function serverRow(s) {
+  const L = state.data.llm;
+  const inUse = L.chosen === s.account;
+  return h("div", { class: "st-llm", "data-account": s.account },
+    h("div", { class: "hd" }, h("strong", {}, s.label), h("span", { class: "s2-badge plain" }, s.reach_label),
+      inUse ? h("span", { class: "s2-badge ok" }, "in use") : null,
+      s.kind === "open" ? h("span", { class: "s2-badge plain", title: "Every Studio action in the Chat asks you first" }, "open model") : null,
+      !s.available ? h("span", { class: "s2-badge warn", title: s.why }, "not usable") : null),
+    h("div", { class: "s2-mono st-llm-ep" }, `${s.endpoint} · model ${s.model}`,
+      s.needs_key ? h("span", { class: `st-key ${s.has_key ? "set" : "unset"}` }, ` · API key ${s.has_key ? "set" : "not set"}`) : null),
+    !s.available && s.why ? h("div", { class: "s2-muted" }, s.why) : null,
+    h("div", { class: "st-llm-btns" },
+      h("button", { class: "s2-btn", disabled: state.llmBusy || state.llmTests[s.account]?.running, onclick: () => testAccount(s.account) }, "Test connection"),
+      inUse ? null : h("button", { class: "s2-btn", disabled: state.llmBusy || !s.available, title: "Make it the Claude account of the Chat and every Ask Claude",
+        onclick: () => llmCall("settings_save", { changes: { "assistant.account": s.account } }, () => `${s.label} is in use now`) }, "Use"),
+      h("button", { class: "s2-btn ghost", disabled: state.llmBusy, onclick: () => editServer(s) }, "Edit…"),
+      s.needs_key && s.has_key ? h("button", { class: "s2-btn ghost", disabled: state.llmBusy,
+        onclick: () => llmCall("settings_llm_key", { account: s.account, key: "" }, () => "API key forgotten") }, "Forget key") : null,
+      h("button", { class: "s2-btn ghost danger", disabled: state.llmBusy, onclick: async (e) => {
+        if (!(await S2.confirmInline(e.currentTarget, `Remove ${s.label}${s.needs_key ? " and its key" : ""}?`, "Remove"))) return;
+        llmCall("settings_llm_delete", { account: s.account }, () => `${s.label} removed`);
+      } }, "Remove")),
+    testLine(s.account));
+}
+function llmBlock() {
+  const L = state.data?.llm;
+  if (!L) return null;
+  if (!L.enabled) return null;
+  const chosen = L.chosen || "default";
+  const isServer = L.servers.some((s) => s.account === chosen);
+  return h("div", { class: "st-llm-block", id: "st-llm" },
+    h("h3", {}, "LLM servers"),
+    h("div", { class: "help" }, "Besides Claude (this PC's login or the company's account), the Chat and every Ask Claude can run on an LLM on this PC or on an external server. ",
+      `Kept in ${L.file}; API keys in ${L.key_store}.`),
+    L.pc_note ? h("div", { class: "st-note" }, L.pc_note) : null,
+    isServer ? null : h("div", { class: "st-llm-btns" },
+      h("button", { class: "s2-btn", disabled: state.llmBusy || state.llmTests[chosen]?.running, onclick: () => testAccount(chosen),
+        title: "Checks that Claude Code is installed and the account is set up (no model call)" }, "Test connection (account in use)"),
+      testLine(chosen)),
+    L.servers.length ? L.servers.map(serverRow) : h("div", { class: "s2-muted" }, "No LLM servers yet."),
+    state.llmForm ? serverForm() : h("div", { class: "st-llm-btns" },
+      L.reaches.map((r) => h("button", { class: "s2-btn", disabled: state.llmBusy, onclick: () => newServer(r.value) }, `+ ${r.label}`))),
+    !state.llmForm && state.llmError ? h("div", { class: "s2-error", role: "alert" }, state.llmError) : null);
+}
 
 const byKey = () => Object.fromEntries((state.data?.settings ?? []).map((s) => [s.key, s]));
 const current = (s) => (s.key in state.edits ? state.edits[s.key] : s.value);
@@ -123,7 +273,8 @@ function render() {
       h("h2", { id: `sec-${sec.key}` }, sec.title),
       h("div", { class: "help" }, sec.help),
       d.notes?.[sec.key] ? h("div", { class: "st-note" }, d.notes[sec.key]) : null,
-      items.map(row));
+      items.map(row),
+      sec.key === "assistant" ? llmBlock() : null);
   });
   root.replaceChildren(h("div", { class: "st-wrap" },
     h("div", { class: "s2-header" },

@@ -227,7 +227,7 @@ function showLinkPanel(url) {
       S2.h("button", { class: "s2-btn primary", onclick: async () =>
         S2.toast((await copyText(url, input)) ? "Link copied" : "Couldn't copy: select the link and press Ctrl+C", "") }, "Copy"),
       S2.h("button", { class: "s2-btn", title: "Post the link as a message in the chat, where you can click it",
-        onclick: () => S2.sendPrompt(`Browser link for this view (open it in your browser): ${url}`) }, "Put link in chat"),
+        onclick: () => S2.sendPrompt(`Browser link for this view (open it in your browser): ${url}`, { studioChat: false }) }, "Put link in chat"),
       S2.h("button", { class: "s2-btn ghost", "aria-label": "Close", onclick: () => panel.remove() }, "✕")));
   document.body.prepend(panel);
   input.focus();
@@ -294,19 +294,55 @@ function stopTabRefocus() { tabRefocus.observer?.disconnect(); tabRefocus.observ
 document.addEventListener("pointerdown", stopTabRefocus, true);
 document.addEventListener("focusin", (e) => { if (tabRefocus.observer && !e.target?.closest?.('[role="tablist"]')) stopTabRefocus(); }, true);
 
-// Put a user message into the chat, e.g. "Explain this table".
-// Returns true if the host accepted the message. `quiet` skips the error toast
-// (for callers with their own fallback).
-S2.sendPrompt = async function (text, { quiet = false } = {}) {
+// Put a user message into the chat, e.g. "Explain this table" (every "Ask Claude" button).
+// Inside Claude the host's chat takes it. Without a host chat (the Workspace window, the browser view) or when the
+// host rejects it, the question goes to Studio's own Chat view instead (S2.askInStudioChat): the Workspace switches
+// to the Chat, a browser view opens the Chat in a new tab, and it is sent there as the user's message.
+// Returns true if the question went to a chat. `quiet` (callers with their own fallback, e.g. the in-app answer)
+// only tries the host's chat, silently; `studioChat: false` doesn't fall back to the Chat view.
+S2.sendPrompt = async function (text, { quiet = false, studioChat = true } = {}) {
+  if (S2.app && !S2.inBrowserView()) {
+    try {
+      const res = await S2.app.sendMessage({ role: "user", content: [{ type: "text", text }] });
+      if (!res?.isError) return true;
+    } catch { /* no host chat here: below */ }
+  }
+  if (quiet) return false;
+  if (!studioChat) { S2.toast("Couldn't send the message to the chat", "err"); return false; }
+  return S2.askInStudioChat(text);
+};
+
+// The question to Studio's Chat view (Claude Code on the account and model of Settings > Assistant): the server
+// checks that the Chat can answer now and keeps the question under an id (chat_handoff), the Chat view takes it and
+// sends it. When it can't answer (no Claude Code, the account not set up, the LLM server not answering) the reason
+// shows with a way to Settings - and nothing is sent.
+S2.askInStudioChat = async function (text) {
+  let id;
   try {
-    const res = await S2.app.sendMessage({ role: "user", content: [{ type: "text", text }] });
-    if (res?.isError) throw new Error("rejected by host");
+    ({ id } = await S2.callTool("chat_handoff", { text }));
+  } catch (e) {
+    chatUnavailable(String(e?.message ?? e).replace(/^Error executing tool [\w-]+:\s*/, ""));
+    return false;
+  }
+  try {
+    if (S2.embedded()) S2.openView("chat", { chat_handoff: id });
+    else await S2.openAppInBrowser("studio_chat", { handoff: id });
     return true;
-  } catch {
-    if (!quiet) S2.toast(S2.inBrowserView() ? "Asking Claude only works inside Claude" : "Couldn't send the message to the chat", "err");
+  } catch (e) {
+    S2.toast(`Couldn't open the Chat: ${e?.message ?? e}`, "err");
     return false;
   }
 };
+
+S2.openSettings = () => (S2.embedded() ? S2.openView("settings") : S2.openAppInBrowser("studio_settings", {}).catch(() => {}));
+
+function chatUnavailable(reason) {
+  let close = null;
+  const msg = S2.h("span", { class: "s2-chat-off" }, `Ask Claude isn't available: ${reason} `,
+    S2.h("button", { class: "s2-btn ghost", style: { padding: "0 6px" }, title: "Settings > Assistant: the Claude account or LLM server",
+      onclick: () => { close?.(); S2.openSettings(); } }, "Open Settings"));
+  close = S2.toast(msg, "err");
+}
 
 // Open an app view (tool + arguments) full-window in the user's browser; if the
 // host won't open links, show the link with Copy / "Put link in chat" instead.

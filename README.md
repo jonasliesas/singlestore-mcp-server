@@ -2272,13 +2272,35 @@ it started on, and shows the model Claude Code reported.
   `SINGLESTORE_MCP_HOME/claude_accounts.json` - the migration app's format - or the environment variable
   `SINGLESTORE_MCP_CLAUDE_COMPANY_ENV` (a JSON object, wins over the file). Never put them in the repo or in
   `settings.json`; Studio never logs them, and strips other secrets from Claude Code's environment.
-- *endpoint accounts*: an Anthropic-compatible endpoint (e.g. an open model on your own GPU); open models ask
-  you first for every action, or may only read (`"may": {"chat_actions": "off"}`).
+- *LLM servers* (endpoint accounts): an Anthropic-compatible model server Claude Code is pointed at
+  (`ANTHROPIC_BASE_URL`, every model alias to the server's model). Add them in Settings → *Assistant* →
+  **LLM servers**: **+ LLM on this PC** (`http://localhost:<port>`, e.g. Ollama at `http://localhost:11434`, or a
+  tunnel to a server) or **+ LLM on an external server** (`https://…` only - the prompts and the key cross the
+  network), with the model as the server names it and, if it asks for one, an **API key / token**. The key is
+  kept in the OS credential store (`claude-account:<name>`; with the keyring off - server mode - the Studio's
+  encrypted secrets file), never in the file, never shown again (the page says *API key set*). **Test
+  connection** asks the server for its models (`/v1/models`, else Ollama's `/api/tags`; nothing goes to a model)
+  and says whether the model is there; for this PC's login / the company's account it checks that Claude Code is
+  installed and the account set up (no model call). Before every Chat message and every in-app answer (Query
+  History, Compare, SQL Editor Plan, the chat panels) the same check runs: a server that doesn't answer or lacks
+  the model refuses with the reason - never another account. Open models ask you first for every action, or may
+  only read (`"may": {"chat_actions": "off"}`). On a server (server mode) there is no *LLM on this PC*
+  (localhost there is the server). The same file and format as the migration app's *Connect › LLM*.
 
 ```json
 {"company": {"label": "SAS", "env": {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_RESOURCE": "..."}, "model": "sonnet"},
- "gpu": {"endpoint": "http://gpu-host:8000", "models": ["qwen3-coder"], "kind": "open"}}
+ "local": {"endpoint": "http://localhost:11434", "reach": "pc", "models": ["qwen3:8b"], "kind": "open"},
+ "gpu": {"endpoint": "https://gpu-host.example.com", "reach": "network", "models": ["qwen3-coder"], "kind": "open",
+         "credential": "keyring"}}
 ```
+
+**Ask Claude everywhere.** Every *Ask Claude* button (Schema Explorer, Pipeline Monitor, Cluster Monitor,
+Security, Config, Workload, Query Grid, the tables' *Ask Claude*, …) puts its question in Claude's chat when the
+view runs inside Claude. Without a host chat - the Workspace window, a browser view - the question goes to
+Studio's **Chat** view instead: the Workspace switches to the Chat, a browser view opens it in a new tab, and it is
+sent there as your message (on the account of Settings → *Assistant*). When the Chat can't answer (Claude Code not
+installed, the account not set up, the LLM server not answering) the reason shows with *Open Settings*, and
+nothing is sent.
 
 ### Browser and desktop window
 

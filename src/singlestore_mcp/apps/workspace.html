@@ -401,8 +401,12 @@ function openView(view, handoff) {
   }
   const base = String(view).split(":")[0];
   for (const [key, btn] of Object.entries(railButtons)) btn.setAttribute("aria-current", key === base ? "page" : "false");
-  if (!ws.frames[view]) createFrame(view, handoff);
-  else if (handoff) deliver(view, { ...handoff, type: handoff.type === "s2-open-file" ? "s2-open-file" : "s2-set-sql" });
+  // A view's Ask Claude without a host chat (shared.js S2.askInStudioChat): the Chat sends the question it was handed
+  // as a new conversation, with the context of the view that asked (ws.lastView: the Chat never becomes it).
+  const ask = view === "chat" && handoff?.chat_handoff ? { type: "s2-chat-prompt", handoff: handoff.chat_handoff, ctx: chatContext() } : null;
+  if (!ws.frames[view]) createFrame(view, ask ? null : handoff);
+  else if (handoff && !ask) deliver(view, { ...handoff, type: handoff.type === "s2-open-file" ? "s2-open-file" : "s2-set-sql" });
+  if (ask) deliver(view, ask);
   for (const [key, f] of Object.entries(ws.frames)) {
     if (!f.iframe) continue;
     f.iframe.hidden = key !== view;

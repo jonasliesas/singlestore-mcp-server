@@ -542,7 +542,8 @@ def ask(
     st = status()
     if not claude or not st["available"]:
         raise LookupError(st["reason"])
-    digest = hashlib.sha256((prompt if retry_key is None else retry_key).encode("utf-8")).hexdigest()
+    _endpoint_ready(profile)
+    digest =hashlib.sha256((prompt if retry_key is None else retry_key).encode("utf-8")).hexdigest()
     with _lock:
         running = _jobs.get(editor_id)
         if running is not None:
@@ -553,6 +554,18 @@ def ask(
         job.prompt_hash = digest
     threading.Thread(target=_run, args=(claude, editor_id, prompt, deliver), daemon=True).start()
     return True
+
+
+def _endpoint_ready(profile: str | None) -> None:
+    """On a model server (an LLM on this PC or an external server, Settings > Assistant): it answers and has the model,
+    else the question is refused with the reason - never sent to another account."""
+    from . import claude_accounts as ca
+
+    _, account, model, _ = _signature(profile)
+    try:
+        ca.endpoint_ready(account, model or "")
+    except RuntimeError as exc:
+        raise LookupError(str(exc)) from exc
 
 
 def _run(claude: str, editor_id: str, prompt: str, deliver: Callable[[str, str, str], Any]) -> None:
@@ -619,7 +632,11 @@ def _call_claude(claude: str, job: _Job, prompt: str) -> tuple[str, bool]:
         return f"Claude Code stopped without an answer ({detail}).", False
     text = str(result.get("result") or "").strip()
     if result.get("is_error"):
-        if "authenticate" in text.lower() or "login" in text.lower():
+        from . import claude_accounts as ca
+
+        if worker.sig[1] in ca.endpoint_accounts():
+            text += f"\n\n(On {ca.account_label(worker.sig[1])}: check its address, model and API key in Settings > Assistant.)"
+        elif "authenticate" in text.lower() or "login" in text.lower():
             text += "\n\nLog in once in a terminal: run `claude`, then `/login`."
         return text or "Claude Code reported an error.", False
     with _lock:

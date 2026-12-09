@@ -64,9 +64,10 @@ def _account_choice(item: dict[str, Any]) -> None:
 def _accounts_note() -> str:
     """Where the accounts come from: the file's path and whether a company account is set up (no values)."""
     company = "set up" if ca.available("company")[0] else "not set up"
-    return (f"Claude accounts: the default login, a company account ({company}: {ca.COMPANY_ENV_VAR} or the file) and "
-            f"endpoint accounts from {ca.accounts_file()}. The Chat view and Ask Claude use the same account and model; "
-            "a conversation keeps the account it started on.")
+    return (f"Claude accounts: this PC's own Claude login, a company account ({company}: {ca.COMPANY_ENV_VAR} or the "
+            f"file) and the LLM servers below (an LLM on this PC or an external server), kept in {ca.accounts_file()}. "
+            "The Chat view and every Ask Claude use the same account and model; a conversation keeps the account it "
+            "started on.")
 
 
 def collect() -> dict[str, Any]:
@@ -95,7 +96,77 @@ def collect() -> dict[str, Any]:
         notes["general"] = "Studio on a server: these settings are yours only (kept in your own Studio folder)."
     d["notes"] = notes
     d["server"] = server_mode.enabled()
+    d["llm"] = _llm_info()
     return d
+
+
+def _llm_info() -> dict[str, Any]:
+    """Settings > Assistant > LLM servers: the model servers of this PC (names, addresses, models, key set or not -
+    never a key), and whether one can be added here."""
+    if not server_mode.assistant_enabled():
+        return {"enabled": False, "servers": [], "reason": server_mode.ASSISTANT_OFF}
+    try:
+        info = ca.accounts_info()
+    except Exception as exc:  # noqa: BLE001 - the section says why
+        return {"enabled": False, "servers": [], "reason": f"{ca.accounts_file()} could not be read: {exc}"}
+    return {"enabled": True, "servers": info["servers"], "chosen": info["chosen"], "file": info["file"],
+            "server_mode": info["server_mode"], "reaches": [{"value": r, "label": ca.REACH_LABEL[r]} for r in ca.REACHES
+                                                            if not (r == "pc" and info["server_mode"])],
+            "pc_note": ca.PC_ON_SERVER if info["server_mode"] else None,
+            "key_store": "this PC's credential store" if server_mode.keyring_enabled()
+            else "the Studio's encrypted secrets file"}
+
+
+def _llm_on() -> None:
+    if not server_mode.assistant_enabled():
+        raise PermissionError(server_mode.ASSISTANT_OFF)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=SAVES)
+def settings_llm_save(account: str, endpoint: str, model: str, reach: str = "pc", label: str = "",
+                      models: list[str] | None = None, kind: str = "open", needs_key: bool = False,
+                      key: str | None = None, use: bool = False) -> CallToolResult:
+    """Add or change a model server (an LLM on this PC at localhost, or an external server over https) that the Chat
+    and every Ask Claude can run on. The address and model names go to claude_accounts.json; an API key only to the
+    credential store (empty keeps the stored one). ``use``: make it the Claude account in Settings too."""
+    _llm_on()
+    row = ca.endpoint_save(account, endpoint, model, reach=reach, label=label, models=models, kind=kind,
+                           needs_key=needs_key, key=key)
+    if use:
+        settings_store.set_many({ACCOUNT: row["account"]})
+    d = collect()
+    d["saved"] = row
+    used = " and in use" if use else ""
+    return tool_result(f"{row['label']} saved{used} ({row['endpoint']}, model {row['model']}"
+                       f"{', API key ' + ('set' if row['has_key'] else 'not set') if row['needs_key'] else ''})", d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=SAVES)
+def settings_llm_key(account: str, key: str = "") -> CallToolResult:
+    """Keep (or, empty, forget) a model server's API key in the credential store; the page only learns set / not set."""
+    _llm_on()
+    row = ca.endpoint_key(account, key)
+    d = collect()
+    return tool_result(f"{row['label']}: API key {'set' if row['has_key'] else 'forgotten'}", d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                                                             idempotentHint=True))
+def settings_llm_delete(account: str) -> CallToolResult:
+    """Remove a model server (and its key) from this PC; if Settings used it, back to this PC's own Claude login."""
+    _llm_on()
+    got = ca.endpoint_delete(account)
+    d = collect()
+    return tool_result(f"{account} removed" + ("; the assistant is back on this PC's Claude login" if got["chosen_reset"] else ""), d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def settings_llm_test(account: str = "") -> CallToolResult:
+    """Test connection: a model server answers and has its model (it lists its models; nothing is sent to a model), or
+    Claude Code and this PC's login / the company's account are set up (no model call)."""
+    _llm_on()
+    got = ca.check_account(account or None)
+    return tool_result(got["message"], got)
 
 
 def _summary(d: dict[str, Any]) -> str:

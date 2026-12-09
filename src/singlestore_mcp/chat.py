@@ -1108,7 +1108,7 @@ def info() -> dict[str, Any]:
     """what the view needs before a conversation: on or off (and why), limits, the accounts, the policy summary"""
     ok, why = enabled()
     acc = ca.accounts_info()
-    out = {"enabled": ok, "reason": why, "limits": limits(), **acc,
+    out = {"enabled": ok, "reason": why, "server_off": not server_mode.assistant_enabled(), "limits": limits(), **acc,
            "chosen_kind": ca.account_kind(acc["chosen"]), "models": ca.models_of(acc["chosen"]),
            "model_default": ca.model_for(acc["chosen"]) if acc["chosen_available"] else ""}
     try:
@@ -1117,6 +1117,57 @@ def info() -> dict[str, Any]:
     except (OSError, ValueError):
         out["policy_counts"] = {}
     return out
+
+
+# ---- Ask Claude from a view, when there is no host chat (the Workspace / browser view) -----------------------------
+# A view's Ask Claude (S2.sendPrompt) hands its question here when Claude's own chat can't take it: the question is kept
+# a few minutes under an id, and the Chat view (opened in the Workspace, or in the browser) takes it and sends it as the
+# user's message - so the URL of a browser view carries the id only, never the question.
+HANDOFF_MAX = 200_000
+_HANDOFF_TTL = 600
+_handoffs: dict[str, tuple[float, str]] = {}
+
+
+def handoff_check() -> None:
+    """RuntimeError with the reason (and where to fix it) when a question can't be answered in the Chat now: no
+    Claude Code, assistants off, the account not set up, or the model server not answering / without its model."""
+    ok, why = enabled()
+    if not ok:
+        raise RuntimeError(why)
+    account = ca.chosen_account()
+    ok, why = ca.available(account)
+    if not ok:
+        raise RuntimeError(f"Settings > Assistant > Claude account: {why}")
+    ca.endpoint_ready(account, ca.model_for(account))
+
+
+def handoff_put(text: str) -> dict[str, Any]:
+    handoff_check()
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Nothing to ask.")
+    if len(text) > HANDOFF_MAX:
+        text = text[:HANDOFF_MAX] + "\n… (cut)"
+    hid = uuid.uuid4().hex
+    now = time.time()
+    with _lock:
+        for k in [k for k, (t, _) in _handoffs.items() if now - t > _HANDOFF_TTL]:
+            _handoffs.pop(k, None)
+        while len(_handoffs) >= 20:
+            _handoffs.pop(next(iter(_handoffs)))
+        _handoffs[hid] = (now, text)
+    return {"id": hid, "account": account_label_now(), "message": "Asking in the Chat"}
+
+
+def account_label_now() -> str:
+    return ca.account_label(ca.chosen_account())
+
+
+def handoff_take(hid: str) -> str:
+    """The question kept under ``hid`` (once); '' when it is gone (taken, or older than 10 minutes)."""
+    with _lock:
+        got = _handoffs.pop(str(hid or ""), None)
+    return got[1] if got and time.time() - got[0] <= _HANDOFF_TTL else ""
 
 
 def _pick(model: str | None, account: str) -> str:

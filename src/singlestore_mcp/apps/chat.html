@@ -198,6 +198,7 @@ function context() {
   return out;
 }
 window.addEventListener("message", (ev) => {
+  if (ev.source === window.parent && ev.data?.type === "s2-chat-prompt") { handed({ handoff: ev.data.handoff, ctx: ev.data.ctx }); return; }
   if (ev.source !== window.parent || ev.data?.type !== "s2-chat-context") return;
   const before = JSON.stringify(st.ctx);
   st.ctx = ev.data.ctx ?? {};
@@ -443,9 +444,34 @@ function drawCompose() {
   box.addEventListener("focus", warm);
 }
 
+// A view's Ask Claude without a host chat (shared.js S2.askInStudioChat): the question it handed over ({handoff: id}
+// from the Workspace, or {prompt} from the opening result in a browser tab) is sent here as the user's first message
+// of a new conversation - visible in the log like a typed one. Kept until the view has its info.
+let handedQueue = [];
+async function handed(item) {
+  if (!st.info) { handedQueue.push(item); return; }
+  if (!st.info.enabled) { drawOff(); return; }
+  let text = item.prompt ?? "";
+  if (!text && item.handoff) {
+    try { text = (await S2.callTool("chat_handoff_take", { handoff: item.handoff })).prompt || ""; } catch { text = ""; }
+  }
+  if (!text) { S2.toast("That question was already sent (or is older than 10 minutes): ask again from the view.", ""); return; }
+  if (st.sending) { S2.toast("A message is being sent: the question is in the box, send it when that's done.", ""); setDraft(text); return; }
+  await open(null);
+  if (item.ctx) { st.ctx = item.ctx; st.off = new Set(); }
+  setDraft(text);
+  await send();
+}
+// drawCompose keeps what the box holds, so the text goes into the box itself.
+function setDraft(text) {
+  const box = document.getElementById("ch-input");
+  if (box) box.value = text;
+  st.draft = text; drawCompose();
+}
 function drawOff() {
   $root.replaceChildren(h("div", { class: "ch-off" }, h("div", { class: "s2-header" }, h("h1", { class: "s2-title" }, "Chat")),
     h("div", { class: "s2-error", role: "alert", id: "ch-off" }, st.info?.reason || "The chat is off."),
+    st.info?.server_off ? null : h("p", {},h("button", { class: "s2-btn", onclick: () => S2.openSettings() }, "Open Settings > Assistant")),
     st.chats.length ? h("p", { class: "s2-muted" }, `${st.chats.length} earlier conversation(s) are kept in your Studio folder.`) : null));
 }
 function start(d) {
@@ -458,6 +484,9 @@ function start(d) {
       S2.openInBrowserButton("studio_chat", () => ({})), S2.fullscreenButton()),
     h("div", { class: "ch" }, $list, $main));
   drawList(); drawMain();
+  const asks = [...(d.prompt ? [{ prompt: d.prompt }] : []), ...handedQueue.splice(0)];
+  if (d.handoff_gone && !asks.length) S2.toast("That question was already sent (or is older than 10 minutes): ask again from the view.", "");
+  if (asks.length) { for (const a of asks) handed(a); return; }
   if (st.id) open(st.id); else focusInput();
   warm();
 }
