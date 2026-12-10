@@ -2,7 +2,8 @@
 
 Studio (the Workspace of the SingleStore MCP server) as a web app for colleagues: sign in with your SAS user on
 SAS Logon, get your own Studio, connect to SingleStore with your own database user. No Claude, no install on the
-laptop. For the Kubernetes / Viya admin steps see [ADMIN-GUIDE.md](ADMIN-GUIDE.md).
+laptop. **Install on AKS: [INSTALL-AKS.md](INSTALL-AKS.md)** (step by step); the Kubernetes / Viya admin's background:
+[ADMIN-GUIDE.md](ADMIN-GUIDE.md).
 
 ```
 browser ──TLS──> Ingress ──> hub (:8800) ── /studio/* ──> Studio process of THIS user (127.0.0.1:<random port>/<random token>/)
@@ -45,7 +46,7 @@ browser ──TLS──> Ingress ──> hub (:8800) ── /studio/* ──> St
 - **Idle stop:** a Studio with no use (the open pages' 30 s heartbeat doesn't count) for `STUDIO_IDLE_MINUTES` is
   stopped; its page says "Studio stopped" and starts it again on click. Sign-out stops it at once.
 - **Access by SAS group:** members of `STUDIO_USERS_GROUP` (pilot: `SpeedyStoreStudioUsers`) may use Studio, members
-  of `STUDIO_NOTEBOOK_GROUP` (`SpeedyStoreStudioNotebooks`) also notebooks - when `STUDIO_NOTEBOOKS=local`.
+  of `STUDIO_NOTEBOOK_GROUP` (`SpeedyStoreStudioNotebooks`) also notebooks - when `STUDIO_NOTEBOOKS` is `local` or `gateway`.
   The hub reads the user's groups at sign-in with the user's own token (`/identities/users/@currentUser/memberships`);
   each Studio checks again whenever it renews the Viya token, so leaving the group signs the user out within the token
   lifetime. The notebook flag is per user and enforced by Studio's notebook tools (not only hidden). Identities down:
@@ -288,7 +289,7 @@ Claude Code for a later "Ask Claude" switch. Kubernetes manifests: [k8s/](k8s/).
 | `STUDIO_VIYA_COMPUTE_CONTEXT` | SAS Studio compute context | Compute context of the pre-loaded connection |
 | `STUDIO_ADMINS` | none | SAS user ids allowed on `/admin` |
 | `STUDIO_USERS_GROUP` | none | SAS group whose members may use Studio (pilot: `SpeedyStoreStudioUsers`) |
-| `STUDIO_NOTEBOOK_GROUP` | none | SAS group whose members may use notebooks and Studio (pilot: `SpeedyStoreStudioNotebooks`); notebooks also need `STUDIO_NOTEBOOKS=local` |
+| `STUDIO_NOTEBOOK_GROUP` | none | SAS group whose members may use notebooks and Studio (pilot: `SpeedyStoreStudioNotebooks`); notebooks also need `STUDIO_NOTEBOOKS=local` or `gateway` |
 | `STUDIO_ALLOWED_USERS` | everyone who can sign in | SAS user ids allowed to use Studio (with a group set: allowed besides the group's members) |
 | `STUDIO_MAX_USERS` | `20` | Studios running at once (more: "Studio is full") |
 | `STUDIO_IDLE_MINUTES` | `30` | Idle stop |

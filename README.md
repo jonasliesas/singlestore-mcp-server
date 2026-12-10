@@ -2725,7 +2725,8 @@ workloads are shared, and alerts stay each user's own (Studio admins see them al
 workloads with their runs are kept in the same database and come back on a new volume. While the cluster is away, rows
 wait in a local buffer. Setup: [deploy/ADMIN-GUIDE.md](deploy/ADMIN-GUIDE.md), section 7b.
 
-Container image, Kubernetes manifests and every setting: [deploy/README.md](deploy/README.md); what the Viya and
+Install on AKS, step by step: [deploy/INSTALL-AKS.md](deploy/INSTALL-AKS.md). Container image, Kubernetes manifests
+and every setting: [deploy/README.md](deploy/README.md); what the Viya and
 Kubernetes admins do (OAuth client in SAS Logon, ingress/TLS, storage, network, secrets):
 [deploy/ADMIN-GUIDE.md](deploy/ADMIN-GUIDE.md).
 

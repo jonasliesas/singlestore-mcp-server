@@ -10,9 +10,10 @@ data:
   # The address users open (the Ingress host below). Cookies are Secure and the OAuth redirect URI is
   # <STUDIO_PUBLIC_URL>/oauth/callback.
   STUDIO_PUBLIC_URL: "https://studio.<internal-domain>"
-  # The Viya whose SAS Logon signs users in (Zeus).
-  STUDIO_VIYA_URL: "https://<zeus-viya-host>"
-  STUDIO_VIYA_NAME: "Zeus"
+  # The Viya whose SAS Logon signs users in - the same host name users' browsers open.
+  STUDIO_VIYA_URL: "https://<viya-host>"
+  # Name of the pre-loaded SAS Viya connection in each Studio (e.g. the customer's or environment's name).
+  STUDIO_VIYA_NAME: "<viya-name>"
   STUDIO_VIYA_VERIFY: "1"
   # Sign-in: "redirect" with the client the Viya admin registered (preferred), or "paste" with the built-in
   # vscode client (fallback, no registration: users paste the code SAS Logon shows).
@@ -23,7 +24,7 @@ data:
   # SAS user ids (as SAS Logon / identities know them), comma-separated.
   STUDIO_ADMINS: "<sas-user-id>"
   # Who may use Studio / notebooks: SAS groups the Viya admin creates in SAS Environment Manager (ADMIN-GUIDE §8).
-  # Empty: every SAS user who can sign in. Notebooks also need STUDIO_NOTEBOOKS=local.
+  # Empty: every SAS user who can sign in. Notebooks also need STUDIO_NOTEBOOKS=local or gateway.
   STUDIO_USERS_GROUP: "SpeedyStoreStudioUsers"
   STUDIO_NOTEBOOK_GROUP: "SpeedyStoreStudioNotebooks"
   # Members see every user's queries in the Studio repository (others only their own SingleStore user's). Not an
@@ -39,7 +40,9 @@ data:
   STUDIO_MAX_USERS: "20"
   STUDIO_IDLE_MINUTES: "30"
   STUDIO_SESSION_HOURS: "10"
-  # Pre-filled SingleStore connection for every new user (no user name or password: each user adds their own).
+  # Pre-filled SingleStore connection for every new user (no password: each user adds their own). In the same AKS as
+  # SAS SpeedyStore: the DDL / aggregator Service, e.g. svc-<...>-ddl.<viya-namespace>.svc.cluster.local
+  # (kubectl -n <viya-namespace> get svc | grep -i singlestore).
   STUDIO_DEFAULT_S2_NAME: "SingleStore"
   STUDIO_DEFAULT_S2_HOST: "<singlestore-host-or-service>"
   STUDIO_DEFAULT_S2_PORT: "3306"
@@ -50,12 +53,13 @@ data:
   # everyone at each sign-in. Everyone shares that user's rights and its query history (ADMIN-GUIDE 7).
   STUDIO_DEFAULT_S2_USER: ""
   # Notebooks: off | local | gateway, for members of SpeedyStoreStudioNotebooks only.
-  #   local   = kernels in each notebook user's own Studio process (test version: Jonas + one colleague). No isolation
-  #             between users' kernels - test use with a few trusted users only.
+  #   off     = the default for a new install: no user code runs on the server.
+  #   local   = kernels in each notebook user's own Studio process (test version). No isolation between users'
+  #             kernels - test use with a few trusted users only.
   #   gateway = kernels in the kernel gateway pod (step 2a, 80-83-*.yaml + the Secret studio-gateway): limits per kernel,
   #             own egress rules, package installs per STUDIO_PIP_MODE. Still no isolation between users' kernels
   #             (one shared kernel pod, one OS user) - one pod per kernel is step 2b.
-  STUDIO_NOTEBOOKS: "local"
+  STUDIO_NOTEBOOKS: "off"
   # --- Kernel gateway (STUDIO_NOTEBOOKS=gateway). Read by the hub and by the gateway pod.
   STUDIO_GATEWAY_URL: "http://studio-gateway:8888"
   STUDIO_KERNELS_PER_USER: "3"          # notebook kernels per user at once (the Studio closes its oldest idle one first)
@@ -67,7 +71,7 @@ data:
   # Package installs from notebooks: mirror (an internal PyPI proxy, STUDIO_PIP_INDEX_URL; egress only to it) |
   # pypi (pypi.org + files.pythonhosted.org; needs that egress, 83-gateway-networkpolicy-pypi.yaml) | off (image only).
   # Apply the matching 83-gateway-networkpolicy-<mode>.yaml.
-  STUDIO_PIP_MODE: "pypi"
+  STUDIO_PIP_MODE: "off"
   STUDIO_PIP_INDEX_URL: ""
   # The hub's token relay that kernels ask for the user's fresh tokens (port 8801; only the gateway pod may reach it).
   STUDIO_RELAY_BIND: "0.0.0.0"

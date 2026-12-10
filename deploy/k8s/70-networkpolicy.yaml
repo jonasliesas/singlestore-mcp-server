@@ -52,19 +52,27 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # SingleStore: the cluster's aggregator endpoint(s). In the same Kubernetes cluster (SingleStore Operator) use a
-    # namespaceSelector for its namespace instead of the ipBlock.
+    # SingleStore: the cluster's aggregator endpoint(s), outside Kubernetes. In the same cluster (SAS SpeedyStore on
+    # AKS, SingleStore Operator) a Service IP doesn't match pod traffic: use the namespaceSelector below and delete the ipBlock.
     - to:
         - ipBlock:
             cidr: "<singlestore-aggregator-ip>/32"
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: "<viya-namespace>"   # where SingleStore runs
       ports:
         - protocol: TCP
           port: 3306
-    # SAS Viya (SAS Logon, identities, compute, CAS REST): through the Viya ingress. If users and the hub reach Viya
-    # at the same host name, this is the ingress controller's address (in-cluster: its namespace, port 443).
+    # SAS Viya (SAS Logon, identities, compute, CAS REST): through the Viya ingress, at STUDIO_VIYA_URL. Viya on
+    # another cluster: its ingress address. Viya's ingress controller in THIS cluster (AKS with Viya): traffic to its
+    # load balancer IP is routed in-cluster to the controller pods, so an ipBlock with the LB IP doesn't match - use
+    # the namespaceSelector of the controller's namespace and delete the ipBlock.
     - to:
         - ipBlock:
             cidr: "<viya-ingress-ip>/32"
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: "<viya-ingress-controller-namespace>"   # e.g. ingress-nginx
       ports:
         - protocol: TCP
           port: 443

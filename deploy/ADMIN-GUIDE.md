@@ -1,8 +1,11 @@
-# SAS SpeedyStore Studio pilot - admin guide
+# SAS SpeedyStore Studio - admin guide
 
-For the Viya / Kubernetes admin of the Zeus deployment. Studio runs as **one pod in its own namespace** next to Viya:
+**Installing on AKS for a customer? Start with the step-by-step runbook [INSTALL-AKS.md](INSTALL-AKS.md)**; this guide
+is the background for each step.
+
+For the Viya / Kubernetes admin of the deployment. Studio runs as **one pod in its own namespace** next to Viya:
 a small hub (sign-in with SAS Logon, one Studio process per user, idle stop, audit log) behind your ingress. Users are
-SAS colleagues; they sign in with their SAS user and password on SAS Logon. Nothing in the Viya namespace changes
+the SAS users of that Viya; they sign in with their SAS user and password on SAS Logon. Nothing in the Viya namespace changes
 except one OAuth client registration (step 2), which is optional.
 
 What it needs, in short:
@@ -15,7 +18,7 @@ What it needs, in short:
 | 4 | PVC for users' folders | K8s admin | yes |
 | 5 | Network access to SingleStore (3306) and Viya (443) | K8s / network admin | yes |
 | 6 | Secrets (master key, client secret) | K8s admin | yes |
-| 7 | SingleStore users for the colleagues | SingleStore admin | yes (they may exist) |
+| 7 | SingleStore users for the Studio users | SingleStore admin | yes (they may exist) |
 | 8 | Two SAS groups: who may use Studio, who may use notebooks | Viya admin | recommended (else everyone who can sign in) |
 | 9 | Kernel gateway for notebooks (step 2a): second Deployment, PVC 50 Gi, Secret, NetworkPolicy, package egress | K8s admin | when notebooks go beyond the test users |
 
@@ -53,7 +56,7 @@ The image, either way:
 ## 2. OAuth client in SAS Logon (preferred sign-in)
 
 The hub signs users in with OAuth 2.0 Authorization Code + PKCE. Register **one confidential client** for it on the
-Zeus Viya. Values:
+Viya. Values:
 
 | Field | Value |
 |---|---|
@@ -69,7 +72,7 @@ Zeus Viya. Values:
 Steps (as in the SAS Viya documentation "Register a client with SAS Logon"; check the exact form for your Viya release):
 
 ```bash
-VIYA=https://<zeus-viya-host>
+VIYA=https://<viya-host>
 NS=<viya-namespace>
 
 # a) The Consul token of the Viya deployment (shared infrastructure secret: don't store it anywhere)
@@ -114,7 +117,8 @@ are renewed with the refresh token; no client secret). Downside: one extra copy-
   `60-ingress.yaml`). The hub sets `Secure` / `__Host-` cookies and HSTS when `STUDIO_PUBLIC_URL` is `https://`.
 - `kubectl apply -f deploy/k8s/50-service.yaml -f deploy/k8s/60-ingress.yaml` after filling in `ingressClassName` and
   the host. Timeouts of 600 s (long SQL) and a 4 MB body limit are set for ingress-nginx.
-- **The SAS CA (required on SAS-internal Viya such as Zeus).** SAS Logon's certificate there is signed by *SAS SHA2
+- **A private CA for Viya's certificate** (not needed when SAS Logon has a certificate from a public CA - check with
+  step 9 of INSTALL-AKS.md). Example: SAS-internal Viya such as Zeus, where SAS Logon's certificate is signed by *SAS SHA2
   Issuing CA01/CA02* under *SAS SHA2 Root CA*, which the image (Debian's public CAs) doesn't trust: without it every
   sign-in fails with `CERTIFICATE_VERIFY_FAILED` (checked in Docker, 2026-11-06). `SSL_CERT_FILE` replaces the default
   bundle, so give a file with the public CAs **and** the SAS ones (PyPI and other public hosts still need the public
@@ -173,7 +177,7 @@ kubectl -n speedystore-studio logs deploy/studio-hub | grep '"event": "hub_start
 Studio connects to SingleStore **as each user** with their own database user and password (entered in Studio's
 Connections, stored encrypted in their folder). Colleagues need a SingleStore user with the grants they should have;
 Studio adds no rights. The default connection in the ConfigMap only pre-fills host/port/database (user name = SAS id).
-Give each colleague their **own** SingleStore user rather than a shared admin: the Studio repository shows people
+Give each user their **own** SingleStore user rather than a shared admin: the Studio repository shows people
 outside the monitor group the queries of the SingleStore user they sign in as, so a shared login shares that view.
 
 **Demo environments with one shared SingleStore user** (opt-in): set `STUDIO_DEFAULT_S2_USER` in the ConfigMap to that
@@ -211,7 +215,7 @@ GRANT PROCESS, SHOW METADATA ON *.* TO 'svc_studio_collector'@'%';
 account gets it, no person does. `ALL PRIVILEGES` on the database doesn't work when the granting admin lacks some
 privileges itself (REFERENCES, EVENT, TRIGGER...): the list above is all the collector needs. Users get **no grants**
 on `SSSTUDIO`: their own logins can't read it. Put the password in the Secret as `STUDIO_COLLECTOR_PASSWORD` (step 6);
-on Zeus it is kept in the owner's Windows Credential Manager (`speedystore-studio-collector` / `svc_studio_collector`).
+keep it in the customer's vault as well.
 
 **Who sees what** - a third SAS group, `SpeedyStoreStudioMonitor` (`STUDIO_MONITOR_GROUP`), checked at sign-in and at
 each token renewal like the other two:
@@ -250,7 +254,7 @@ Studio keeps its own history as on the desktop (the admin page says "off"). The 
 ## 8. SAS groups for access
 
 Who may use Studio is decided by two **SAS groups** that the Viya admin creates in **SAS Environment Manager**
-(Users > New custom group) - Studio doesn't create or change groups. Names agreed for the pilot:
+(Users > New custom group) - Studio doesn't create or change groups. Recommended names:
 
 | Group (id) | Members may | Setting |
 |---|---|---|
@@ -258,8 +262,8 @@ Who may use Studio is decided by two **SAS groups** that the Viya admin creates 
 | `SpeedyStoreStudioNotebooks` | use notebooks (and so Studio), with `STUDIO_NOTEBOOKS=local` or `gateway` | `STUDIO_NOTEBOOK_GROUP` |
 | `SpeedyStoreStudioMonitor` | see every user's queries in the Studio repository (7b) - not an access group | `STUDIO_MONITOR_GROUP` |
 
-Add the colleagues to the groups **directly** (as members, not through another group): whether the identities
-service's membership list includes nested groups isn't documented publicly and hasn't been checked on Zeus yet.
+Add the users to the groups **directly** (as members, not through another group): whether the identities
+service's membership list includes nested groups isn't documented publicly and hasn't been checked yet.
 Membership can be delegated (e.g. to the Studio owner) in Environment Manager.
 
 How it works: at sign-in the hub asks Viya's identities service which groups the user is in -
@@ -293,8 +297,8 @@ group (or list) gave it.
 
 ## Notebooks: `STUDIO_NOTEBOOKS=local` (test version)
 
-For the first deploy notebooks stay on for Jonas and one colleague: `STUDIO_NOTEBOOKS: "local"` in the ConfigMap and
-both in `SpeedyStoreStudioNotebooks`. Each notebook user's Studio process runs their kernels in the pod, with the
+Off by default (`STUDIO_NOTEBOOKS: "off"`). For a test with a few trusted users: `STUDIO_NOTEBOOKS: "local"` in the
+ConfigMap and those users in `SpeedyStoreStudioNotebooks`. Each notebook user's Studio process runs their kernels in the pod, with the
 image's read-only notebook environment (`/opt/notebook-env`), in the user's own folder, with the user's own tokens.
 **Local notebooks: no isolation between users' kernels - test use with a few trusted users only; the kernel gateway (step 2a) replaces this.** The kernels run Python code as the pod's single OS user: one notebook user's code could read other users'
 folders and running kernels' environments. Keep the notebook group to a few trusted people; plan ~210 MB per open
@@ -312,7 +316,7 @@ limits per kernel and their own egress rules. How it works and what it does and 
    ```bash
    kubectl -n speedystore-studio create secret generic studio-gateway      --from-literal=STUDIO_GATEWAY_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
    ```
-3. **Package installs** - decide with Jonas, then set `STUDIO_PIP_MODE` in the ConfigMap:
+3. **Package installs** - decide with the customer, then set `STUDIO_PIP_MODE` in the ConfigMap:
    - `mirror` (preferred): is there an internal PyPI proxy (Artifactory / Nexus) the cluster can reach? Set
      `STUDIO_PIP_INDEX_URL` to its `/simple` index (and `SSL_CERT_FILE` in `81-gateway-deployment.yaml` if it uses an
      internal CA); egress only to it.
@@ -337,7 +341,7 @@ limits per kernel and their own egress rules. How it works and what it does and 
 Sizing: ~130 MB per kernel after start, plan ~300-500 MB in use; the gateway pod requests 4 GiB, limit 12 GiB for 20
 kernels (`STUDIO_KERNELS_TOTAL`); each kernel is capped at `STUDIO_KERNEL_MEMORY_MB` (3 GiB address space). Kernel
 volume 50 Gi, 5 Gi per user (checked at installs from the app, not a filesystem quota).
-**No isolation between users' kernels in 2a** (one pod, one OS user): keep the notebook group to colleagues. Step 2b
+**No isolation between users' kernels in 2a** (one pod, one OS user): keep the notebook group to a few trusted users. Step 2b
 (one pod per kernel; the gateway then needs a ServiceAccount and a Role for pods) is described in the README.
 Back to local notebooks or off: set `STUDIO_NOTEBOOKS` and restart the hub; the gateway Deployment can stay or go.
 
