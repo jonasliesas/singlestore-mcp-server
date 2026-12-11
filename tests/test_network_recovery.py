@@ -137,7 +137,9 @@ def test_while_the_cluster_is_down_calls_fail_fast_and_recover_by_themselves(net
     assert isinstance(err, db_mod.ConnectionLost) and netguard.is_down("singlestore")
     err, s = _timed(lambda: q(pool))
     assert isinstance(err, db_mod.ConnectionLost) and "reconnects by itself" in str(err)
-    assert s < db_mod.RECHECK_WAIT_S + 0.5 < first, (s, first)
+    # The point: later calls don't wait for the connect timeout. (How long the first one waits depends on the machine:
+    # on GitHub's runners the blackholed connect fails at once instead of timing out.)
+    assert s < db_mod.RECHECK_WAIT_S + 0.5, (s, first)
     with ThreadPoolExecutor(8) as ex:
         timed = list(ex.map(lambda _: _timed(lambda: q(pool)), range(8)))
     assert all(isinstance(e, db_mod.ConnectionLost) for e, _ in timed)
@@ -281,6 +283,10 @@ def test_a_network_event_makes_the_probes_frequent_again(monkeypatch: pytest.Mon
     """Long down (VPN off for hours): a probe every 30 s. After the VPN's route is back: every few seconds again."""
     runs: list[int] = []
     monkeypatch.setitem(netguard._probes, "x", lambda: runs.append(1))
+    # The background watcher (started by earlier tests, it lives on) probes every down service each tick: it would
+    # start "x"'s probe between the test's own and make them look skipped.
+    monkeypatch.setattr(netguard, "down_services", lambda: [])
+    monkeypatch.setattr(netguard, "probe_all", lambda force=False: None)
 
     def probed() -> bool:
         started = netguard.probe("x")
