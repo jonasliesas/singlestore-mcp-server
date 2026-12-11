@@ -165,6 +165,7 @@ const state = {
   showOwn: (() => { try { return localStorage.getItem("s2-show-own") === "1"; } catch { return false; } })(),
   tab: "overview",      // "overview" | "health" | "queries" | "disk" | "bottomless" | "io" | "history" | "backups"
   history: [],          // [{t, cpu: {nodeId: pct}}] from the server
+  backfill: [],         // stored minute averages before the first live reading: [{t, cpu}]
   chart: { group: "all", hidden: new Set(), hoverT: null },
   open: new Set(),      // expanded query keys
   // Running queries: "Expand all" opens every row (``closed`` then holds the ones closed by hand), ``full`` the rows
@@ -419,10 +420,14 @@ const cpuPlot = createPlot("SingleStore CPU per node");
 function buildChart() {
   const d = state.data;
   const minutes = Math.round((d.history_seconds ?? 900) / 60);
+  const live = state.history[0]?.t;
+  const filled = state.backfill.length && live
+    ? ` · minute averages before ${new Date(live * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
   chartEl.replaceChildren(
     h("div", { class: "cm-chart-head" },
       h("h2", {}, "SingleStore CPU"),
-      h("span", { class: "s2-subtitle" }, `% of each node's core limit · last ${minutes} min`),
+      h("span", { class: "s2-subtitle", title: filled ? "Before this monitor started refreshing, the chart shows the stored one-minute samples (History tab)" : null },
+        `% of each node's core limit · last ${minutes} min${filled}`),
       h("span", { class: "s2-spacer" }),
       seg("Nodes to show", GROUPS, state.chart.group, (key) => { state.chart.group = key; state.chart.hidden.clear(); buildChart(); })),
     nodeLegend(d.nodes, state.chart, buildChart),
@@ -434,7 +439,7 @@ function drawPlot() {
   const d = state.data;
   if (!d) return;
   setPlot(cpuPlot, {
-    hist: state.history,
+    hist: [...state.backfill, ...state.history],
     series: nodeSeries(d.nodes, state.chart, (p, id) => p.cpu?.[id] ?? null),
     tick: (v) => `${+v.toFixed(2)}%`, value: (v) => `${v.toFixed(1)}%`, cap: 100, floor: 1,
     what: "SingleStore CPU",
@@ -1648,6 +1653,7 @@ function accept(data) {
   state.data = data;
   state.error = null;
   if (data.history) state.history = data.history;
+  state.backfill = data.history_backfill ?? [];
   const live = new Set([...data.queries.map(qkey), ...(data.recent ?? []).map(rkey)]);
   // The selection lasts while its row is listed (a running query while it runs the same statement, then while it is
   // listed as finished; a plan cache row while it is in the window), with the row as read now (its ``ref``).

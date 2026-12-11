@@ -76,6 +76,42 @@ def history() -> list[dict[str, Any]]:
         return list(_history)
 
 
+# The CPU chart's live history only starts when this process starts refreshing a monitor (a new Studio process at
+# sign-in, a restart). The metrics sampler (or the server's collector) keeps one sample a minute all the time, so the
+# part of the window before the first live reading is filled with those minute averages. Cached briefly: the monitor
+# refreshes every few seconds, the stored samples change once a minute.
+_BACKFILL_CACHE_S = 30.0
+_backfill_cache: dict[str, Any] = {"at": 0.0, "source": None, "points": []}
+
+
+def _stored_cpu() -> list[dict[str, Any]]:
+    from .. import history_store, metrics_store
+
+    now = time.time()
+    source = history_store.source_id()
+    if source == _backfill_cache["source"] and now - _backfill_cache["at"] < _BACKFILL_CACHE_S:
+        return _backfill_cache["points"]
+    points: list[dict[str, Any]] = []
+    try:
+
+        got = metrics_store.history("1h")
+        b = float(got.get("bucket_s") or 60)
+        points = [{"t": round(p["t"] + b / 2, 1), "cpu": p["cpu"]} for p in got.get("points") or [] if p.get("cpu")]
+    except Exception:  # noqa: BLE001 - no stored history is fine: the chart starts from the live readings
+        points = []
+    _backfill_cache.update(at=now, source=source, points=points)
+    return points
+
+
+def history_backfill(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stored minute averages for the part of the chart window before the first live reading (oldest first)."""
+    now = time.time()
+    first = live[0]["t"] if live else now
+    if first - (now - _HISTORY_SECONDS) < 90:
+        return []
+    return [p for p in _stored_cpu() if now - _HISTORY_SECONDS <= p["t"] < first - 5]
+
+
 def _query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     return jsonable_rows(db.execute(f"{_MARKER} {sql}", params)[1])
 
@@ -469,6 +505,7 @@ def cluster_monitor_data(include_internal: bool = False) -> CallToolResult:
     """Refresh data (including CPU history) for the Cluster Monitor app."""
     data = remember_shown(collect(include_internal))
     data["history"] = history()
+    data["history_backfill"] = history_backfill(data["history"])
     data["history_seconds"] = _HISTORY_SECONDS
     data["refresh_s"] = settings_store.cluster_refresh_s()
     return tool_result(_summary(data), data)
