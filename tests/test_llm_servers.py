@@ -173,6 +173,20 @@ def test_an_llm_on_this_pc_is_saved_tested_and_used_by_chat_and_ask_claude(env):
     assistant._endpoint_ready("fast")                               # the server answers: no refusal
 
 
+def test_an_address_ending_in_v1_is_kept_without_it(env):
+    """OpenAI-style http://host:11434/v1 would make Claude Code and the model check ask /v1/v1/... (404)"""
+    llm = env.llm()
+    row = ca.endpoint_save("local", llm.url + "/v1/", "qwen3:8b", reach="pc")
+    assert row["endpoint"] == llm.url
+    assert json.loads(ca.accounts_file().read_text(encoding="utf-8"))["local"]["endpoint"] == llm.url
+    data = json.loads(ca.accounts_file().read_text(encoding="utf-8"))   # saved by an older version, with /v1
+    data["local"]["endpoint"] = llm.url + "/V1"
+    ca.accounts_file().write_text(json.dumps(data), encoding="utf-8")
+    ca._ready.clear()
+    assert ca.endpoint_accounts()["local"]["endpoint"] == llm.url
+    assert "qwen3:8b" in ca.endpoint_models("local")
+
+
 def test_an_external_servers_key_is_kept_only_in_the_credential_store(env, caplog):
     from singlestore_mcp.apps import settings as view
 

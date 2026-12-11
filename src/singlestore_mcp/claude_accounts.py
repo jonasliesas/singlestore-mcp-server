@@ -92,7 +92,7 @@ def _spec(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     may = dict(MAY_DEFAULT[kind])
     if isinstance(raw.get("may"), dict) and "chat_actions" in raw["may"]:
         may["chat_actions"] = _chat_mode(raw["may"]["chat_actions"])
-    endpoint = str(raw.get("endpoint") or "").strip().rstrip("/")
+    endpoint = _base_url(raw.get("endpoint"))
     reach = str(raw.get("reach") or "").strip().lower()
     reach = reach if reach in REACHES else ("pc" if _LOCAL.match(endpoint) else "network")
     return {"account": name, "label": str(raw.get("label") or name), "kind": kind, "reach": reach,
@@ -341,8 +341,15 @@ def _write(change: Any) -> None:
     _ready.clear()
 
 
-def _check_url(endpoint: str, reach: str) -> str:
+def _base_url(endpoint: Any) -> str:
+    """the server's base address, as Claude Code's ANTHROPIC_BASE_URL wants it: without a trailing / or /v1 (Claude
+    Code and the model check add /v1/... themselves - an OpenAI-style http://host:11434/v1 would become /v1/v1/...)"""
     ep = str(endpoint or "").strip().rstrip("/")
+    return ep[:-3].rstrip("/") if ep.lower().endswith("/v1") else ep
+
+
+def _check_url(endpoint: str, reach: str) -> str:
+    ep = _base_url(endpoint)
     if not _URL.fullmatch(ep):
         raise ValueError("The address is a URL such as http://localhost:11434 (this PC) or https://llm.example.com "
                          "(an external server), without a user name or password in it.")
