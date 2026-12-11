@@ -13,11 +13,13 @@ from uihelpers import banner, banners, find_frame, text, wait_js
 
 pytestmark = [pytest.mark.ui, pytest.mark.cluster]
 
-# The list is idle (no spinner while the history loads) and shows rows, the first one a SAS EP call.
+# The list is idle (no spinner while the history loads) and shows rows, the first one a SAS EP call (the Source
+# column found by its header: the selection column moved the others).
 EP_ROWS = """(() => {
   if (document.querySelector('.qh-list .s2-spinner, .s2-empty .s2-spinner')) return false;
   const rows = [...document.querySelectorAll('.qh-table tbody tr')];
-  return rows.length > 0 && /SAS EP/.test(rows[0].children[6]?.textContent ?? '');
+  const col = [...document.querySelectorAll('.qh-table thead th')].findIndex((th) => th.textContent.trim() === 'Source');
+  return rows.length > 0 && col >= 0 && /SAS EP/.test(rows[0].children[col]?.textContent ?? '');
 })()"""
 TUNE_READY = """[...document.querySelectorAll('section[aria-label="Selected query"] button')]
   .some((b) => b.textContent.includes('Get tuning recommendations') && !b.disabled)"""
