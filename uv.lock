@@ -810,7 +810,7 @@ wheels = [
 
 [[package]]
 name = "singlestore-mcp-server"
-version = "0.11.3"
+version = "0.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
