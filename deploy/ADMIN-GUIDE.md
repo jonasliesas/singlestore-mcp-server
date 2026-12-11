@@ -348,6 +348,7 @@ Back to local notebooks or off: set `STUDIO_NOTEBOOKS` and restart the hub; the 
 ## Not in step 1
 
 - Isolated notebooks: one pod per kernel (step 2b; step 2a above runs kernels in one shared gateway pod).
+- Ask Claude / Chat with an open model on the cluster: [LLM-SERVER.md](LLM-SERVER.md).
 - Ask Claude (needs Claude Code in the image, `STUDIO_ASSISTANT=1` and an Anthropic or Microsoft Foundry API key
   from a Secret; who pays and per-user limits are open).
 - Entra ID / SSO and per-user SingleStore JWT logins.
