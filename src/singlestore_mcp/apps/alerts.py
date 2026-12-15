@@ -120,25 +120,27 @@ def _probe_summary(d: dict[str, Any]) -> str:
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
-def viya_probe_data() -> CallToolResult:
+def viya_probe_data(period: str = "24h") -> CallToolResult:
     """The SAS Viya probe's settings, status, statistics per period (runs, failed runs, availability %, average and
-    slowest seconds per probe) and latest runs, for the Alerts view. Local history only: no call to SAS Viya."""
-    d = viya_probe.data()
+    slowest seconds per probe), latest runs, and for one ``period`` (24h, 7d, 30d or 90d) the charts' data: runs per
+    time bucket, median / 95th percentile seconds, seconds per step and the failed runs. Local history only: no call
+    to SAS Viya."""
+    d = viya_probe.data(period)
     return tool_result(_probe_summary(d), d)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=PROBE_RUN)
-def viya_probe_run() -> CallToolResult:
+def viya_probe_run(period: str = "24h") -> CallToolResult:
     """Run the SAS Viya probe now (also when its background check is off): a Compute session that runs SAS code, a CAS
     session that runs actions, and the report render when a report is set. Keeps the result and returns the new data."""
     run = viya_probe.run_once()
-    d = {**viya_probe.data(), "run": run}
+    d = {**viya_probe.data(period), "run": run}
     return tool_result(_probe_summary(d), d)
 
 
 @apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
 def viya_probe_update(enabled: bool | None = None, interval_s: int | None = None, report_id: str | None = None,
-                      report_object: str | None = None) -> CallToolResult:
+                      report_object: str | None = None, period: str = "24h") -> CallToolResult:
     """Change the SAS Viya probe's settings (the same as Settings → Monitoring) and start or stop its background check."""
     changes = {f"monitoring.viya_probe_{k}": v for k, v in (("enabled", enabled), ("interval_s", interval_s),
                                                            ("report_id", report_id), ("report_object", report_object))
@@ -150,5 +152,5 @@ def viya_probe_update(enabled: bool | None = None, interval_s: int | None = None
         viya_probe._wake.set()  # a new interval applies at once
     else:
         viya_probe.stop(timeout=2)
-    d = viya_probe.data()
+    d = viya_probe.data(period)
     return tool_result("SAS Viya probe settings saved.", d)

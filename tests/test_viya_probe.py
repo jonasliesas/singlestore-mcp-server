@@ -81,7 +81,7 @@ def test_compute_and_cas_pass_and_delete_their_sessions(viya: ProbeViya) -> None
     r = _by_name(viya_probe.run_probes())
     assert list(r) == ["auth", "compute", "cas"], "no report id: no report probe"
     assert {x["status"] for x in r.values()} == {"ok"}, r
-    assert list(r["compute"]["steps"]) == ["find_context", "start_session", "run_code", "check_log", "delete_session"]
+    assert list(r["compute"]["steps"]) == ["find_context", "start_session", "session_ready", "run_code", "check_log", "delete_session"]
     assert list(r["cas"]["steps"]) == ["server_state", "start_session", "server_status", "run_data_step", "delete_session"]
     assert viya.created == 1 and not viya.compute and not viya.cas, "the probe's own sessions are gone afterwards"
     # one thread, or the DATA step makes 1000 rows per thread
@@ -156,6 +156,32 @@ def test_statistics_per_period(viya: ProbeViya) -> None:
     assert st["steps"]["compute"]["start_session"] == pytest.approx(5.167, abs=0.001), "average of the passed runs' steps"
     assert [r["name"] for r in st["recent"][1]["results"]] == ["auth", "cas"], "latest first, auth first in a run"
     assert st["recent"][0]["t"] == pytest.approx(now) and len(st["recent"]) == 12
+
+
+def test_report_of_a_period_for_the_charts(viya: ProbeViya) -> None:
+    step = viya_probe.BUCKET_S["24h"]
+    now = (int(time.time() // step) + 0.5) * step  # the middle of a bucket
+    conn = viya_probe.connect()
+    for i in range(20):  # the last bucket: 20 runs of 1..20 s, the slowest failed
+        viya_probe.write(conn, "v", now - i, [_result("compute", "fail" if i == 19 else "ok", float(i + 1), {"run_code": float(i)})])
+    viya_probe.write(conn, "v", now - 3 * step, [_result("compute", "ok", 4.0, {"run_code": 1.0}), _result("cas", "skipped", 0.0)])
+    viya_probe.write(conn, "v", now - 2 * 86400, [_result("compute", "fail", 99.0)])  # outside the day
+    rep = viya_probe.report(conn, "v", now, "24h")
+    week = viya_probe.report(conn, "v", now, "7d")
+    with pytest.raises(ValueError, match="no such period"):
+        viya_probe.report(conn, "v", now, "1y")
+    conn.close()
+    assert (rep["buckets"], rep["bucket_s"], rep["t1"] - rep["t0"]) == (96, 900, 86400) and rep["t0"] <= now < rep["t1"]
+    c = rep["probes"]["compute"]
+    assert list(rep["probes"]) == ["compute"], "a skipped probe is not a run"
+    assert (c["runs"], c["failures"], c["availability"]) == (21, 1, pytest.approx(95.238))
+    assert (c["p50_s"], c["p95_s"], c["max_s"]) == (10.0, 19.0, 20.0)
+    assert c["buckets"][-1] == [20, 1, 10.5, 20.0] and c["buckets"][-4] == [1, 0, 4.0, 4.0]
+    assert c["buckets"][-2] == [0, 0, None, None], "a bucket with no run is empty, not zero seconds"
+    assert c["steps"] == {"run_code": pytest.approx(8.6)}, "the passed runs only"
+    assert [(f["probe"], f["seconds"]) for f in rep["failures"]] == [("compute", 20.0)] and rep["failures_total"] == 1
+    assert week["probes"]["compute"]["failures"] == 2 and week["failures"][0]["seconds"] == 20.0, "latest failure first"
+    assert viya_probe.data("nonsense")["report"]["key"] == "24h"
 
 
 def test_old_runs_are_pruned(viya: ProbeViya) -> None:

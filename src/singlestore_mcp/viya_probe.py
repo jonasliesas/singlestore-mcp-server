@@ -4,7 +4,8 @@ Every interval (Settings → Monitoring, default 5 minutes, off until turned on)
 the active SAS Viya connection's sign-in and checks the answer:
 
 - ``auth``     a valid access token (refreshed when needed);
-- ``compute``  its own Compute session: a DATA step and PROC SQL, the computed sum found in the log;
+- ``compute``  its own Compute session: a DATA step and PROC SQL, the computed sum found in the log (steps: start
+               session, session ready = the first submit call, which waits for the new session, run code, check log);
 - ``cas``      the CAS server's state, its own CAS session, ``serverStatus``, a 1000-row session table counted;
 - ``report``   one Visual Analytics report object rendered as SVG and its data read (only with a report id set).
 
@@ -37,6 +38,9 @@ KEEP_DAYS = 400
 RECENT_RUNS = 20
 RANGES = (("24h", "Last day", 86400), ("7d", "Last week", 7 * 86400), ("30d", "Last month", 30 * 86400),
           ("90d", "Last 3 months", 90 * 86400))
+# The charts' time buckets per period: 15 minutes for a day, 2 hours for a week, 8 hours for a month, a day for 3 months.
+BUCKET_S = {"24h": 900, "7d": 7200, "30d": 28800, "90d": 86400}
+FAILURES_SHOWN = 50
 LIMITS_S = {"compute": 180.0, "cas": 60.0, "report": 90.0}
 HTTP_TIMEOUT_S = 30.0
 REPORT_MIN_BYTES = 500
@@ -158,8 +162,13 @@ def probe_compute(cfg: dict[str, Any], clock: _Clock) -> str:
             cfg, clock, "POST", f"/compute/contexts/{context_id}/sessions", "start compute session",
             body={"name": "viya-probe", "description": "Probe test, safe to delete"}, timeout=LIMITS_S["compute"])["id"])
 
+        # The submit call of the first job in a new session waits until the session takes work (about 5 s on a
+        # session that "start session" returned a moment ago; 0.2 s for a second job), so it is a step of its own:
+        # "run_code" is then the SAS code alone.
+        job = clock.step("session_ready", lambda: _call(
+            cfg, clock, "POST", f"/compute/sessions/{sid}/jobs", "submit SAS code", body={"code": COMPUTE_CODE})["id"])
+
         def run_code() -> str:
-            job = _call(cfg, clock, "POST", f"/compute/sessions/{sid}/jobs", "submit SAS code", body={"code": COMPUTE_CODE})["id"]
             state = "pending"
             while state in ("pending", "running", ""):
                 if clock.left() <= 0:
@@ -392,6 +401,63 @@ def stats(conn: sqlite3.Connection, source: str, now: float) -> dict[str, Any]:
     return {"ranges": ranges, "steps": steps_avg, "recent": recent}
 
 
+def _percentile(sorted_values: list[float], q: float) -> float | None:
+    if not sorted_values:
+        return None
+    return sorted_values[min(len(sorted_values) - 1, max(0, int(-(-q * len(sorted_values) // 1)) - 1))]  # nearest rank
+
+
+def report(conn: sqlite3.Connection, source: str, now: float, range_key: str = "24h") -> dict[str, Any]:
+    """One period for the charts. Per probe: the runs in equal time buckets (runs, failed runs, average and slowest
+    seconds; a bucket with no run says so with ``runs`` 0, which is how the time the probe didn't run shows), the
+    median / 95th percentile / slowest seconds, the average seconds per step of the passed runs, and the latest
+    failed runs with their message. Skipped probes are not runs."""
+    seconds = dict((k, s) for k, _, s in RANGES).get(range_key)
+    if seconds is None:
+        raise ValueError(f"no such period: {range_key} (one of {', '.join(k for k, _, _ in RANGES)})")
+    step = BUCKET_S[range_key]
+    t1 = (int(now // step) + 1) * step  # buckets on round clock times, the last one holds now
+    n = -(-seconds // step)
+    t0 = t1 - n * step
+    probes: dict[str, dict[str, Any]] = {}
+    failures: list[dict[str, Any]] = []
+    for r in conn.execute("SELECT t, probe, status, seconds, message, steps FROM probe_runs"
+                          " WHERE source = ? AND t >= ? AND t < ? AND status <> 'skipped' ORDER BY t", (source, t0, t1)):
+        p = probes.setdefault(r["probe"], {"buckets": [[0, 0, 0.0, 0.0] for _ in range(n)], "secs": [], "steps": {}})
+        s = float(r["seconds"] or 0.0)
+        b = p["buckets"][min(n - 1, int((r["t"] - t0) // step))]
+        b[0] += 1
+        b[2] += s
+        b[3] = max(b[3], s)
+        p["secs"].append(s)
+        if r["status"] == FAIL:
+            b[1] += 1
+            failures.append({"t": r["t"], "probe": r["probe"], "seconds": r["seconds"], "message": r["message"]})
+            continue
+        try:
+            steps = json.loads(r["steps"] or "{}")
+        except ValueError:
+            continue
+        for name, v in steps.items() if isinstance(steps, dict) else ():
+            if isinstance(v, (int, float)):
+                acc = p["steps"].setdefault(name, [0.0, 0])
+                acc[0] += v
+                acc[1] += 1
+    out: dict[str, Any] = {}
+    for name, p in probes.items():
+        secs = sorted(p["secs"])
+        runs, failed = len(secs), sum(b[1] for b in p["buckets"])
+        out[name] = {
+            "runs": runs, "failures": failed, "availability": round(100.0 * (runs - failed) / runs, 3),
+            "avg_s": round(sum(secs) / runs, 3), "p50_s": _percentile(secs, 0.5), "p95_s": _percentile(secs, 0.95), "max_s": secs[-1],
+            # [runs, failed, average seconds, slowest seconds] per bucket; null seconds where nothing ran
+            "buckets": [[b[0], b[1], round(b[2] / b[0], 3) if b[0] else None, round(b[3], 3) if b[0] else None] for b in p["buckets"]],
+            "steps": {k: round(v[0] / v[1], 3) for k, v in p["steps"].items()},
+        }
+    return {"key": range_key, "t0": t0, "t1": t1, "bucket_s": step, "buckets": n, "probes": out,
+            "failures": failures[::-1][:FAILURES_SHOWN], "failures_total": len(failures)}
+
+
 # ------------------------------------------------------------------ one run, and the view's data
 
 def _findings(results: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
@@ -430,8 +496,11 @@ def run_once() -> dict[str, Any]:
         return {"t": now, "source": cfg["source"], "results": results, "errors": errors}
 
 
-def data() -> dict[str, Any]:
-    """Settings, status, statistics and the latest runs for the Alerts view (SQLite only, no Viya call)."""
+def data(range_key: str = "24h") -> dict[str, Any]:
+    """Settings, status, statistics per period, the latest runs and the charts' data of one period (``report``) for
+    the Alerts view (SQLite only, no Viya call)."""
+    if range_key not in BUCKET_S:
+        range_key = "24h"
     cfg = config()
     out: dict[str, Any] = {"config": {k: cfg[k] for k in ("enabled", "interval_s", "report_id", "report_object", "source")},
                            "status": dict(_status), "ranges": [], "steps": {}, "recent": []}
@@ -440,7 +509,9 @@ def data() -> dict[str, Any]:
     try:
         conn = connect()
         try:
-            out.update(stats(conn, cfg["source"], time.time()))
+            now = time.time()
+            out.update(stats(conn, cfg["source"], now))
+            out["report"] = report(conn, cfg["source"], now, range_key)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001

@@ -1835,9 +1835,9 @@ checks off. The Cluster Monitor's metrics history has its own switch,
 
 **SAS Viya probe**
 
-The Alerts view also has a **SAS Viya probe**: a background check that SAS Viya
-answers real work, not only that it replies. It is off until you turn it on (the
-panel's checkbox, or *Settings → Monitoring*), and then runs every 5 minutes
+The Alerts view has a second tab, **SAS Viya probe**: a background check that
+SAS Viya answers real work, not only that it replies. It is off until you turn it
+on (the tab's checkbox, or *Settings → Monitoring*), and then runs every 5 minutes
 (60 s to 1 hour) with the active SAS Viya connection's sign-in:
 
 | Probe | What it does | Passes when |
@@ -1850,22 +1850,41 @@ panel's checkbox, or *Settings → Monitoring*), and then runs every 5 minutes
 The probe uses sessions of its own, named `viya-probe`, never the SQL Editor's
 kept sessions, and deletes them after each run, also when a step fails. Each
 probe has a time limit (compute 180 s, CAS 60 s, report 90 s); running past it
-is a failure. **Run now** runs it once, also while the background check is off.
+is a failure. In the compute probe, *session ready* is the submit call of the
+first job, which waits until the new session takes work (about 5 s on Zeus);
+*run code* is the SAS code alone. **Run now** runs it once, also while the background check is off.
 
 Every result is a status (ok, failed, or skipped when the sign-in failed), the
 seconds it took, a message naming the step that failed, and the seconds per
-step. The panel shows the latest run and, per probe, for the **last day, week,
-month and 3 months**: availability % (runs that passed), average and slowest
-seconds, and failed runs of all runs. A skipped probe is not a run: a failed
-sign-in counts once, on `auth`. Results are kept for 400 days in `probe.db` in
-the Studio's data folder. A failing probe is one critical alert that stays
-active until the probe passes again.
+step. Results are kept for 400 days in `probe.db` in the Studio's data folder.
+A failing probe is one critical alert that stays active until the probe passes
+again, and the tab is marked *failing* meanwhile.
+
+The tab shows one period at a time (**Day, Week, Month, 3 months**), with a
+card per probe:
+
+- the figures: availability % (runs that passed), failed runs of all runs, and
+  the median, 95th percentile and slowest seconds;
+- a strip of time buckets coloured by outcome (all passed, some failed, all
+  failed, no runs), 15 minutes each for a day, 2 hours for a week, 8 hours for
+  a month and a day for 3 months;
+- under it the response time: the average per bucket as a line, a band up to
+  the slowest run, and a red dot where a run failed. Hover a bucket for its
+  numbers;
+- where the time goes: the average seconds per step of the passed runs, as one
+  bar.
+
+Below the cards: the failed runs of the period with the message of each (latest
+50, with CSV export and Ask Claude), the latest 20 runs, and a table of every
+period side by side. A skipped probe is not a run: a failed sign-in counts
+once, on `auth`.
 
 For the report probe, use a small report made for it, with one object on a
 table that is always loaded, and give the object's name (for example `ve22`):
 a whole report can render blank when its first page is empty.
 
-A period only counts the runs made in it. The desktop Studio probes while it
+A period only counts the runs made in it; the time the probe didn't run shows
+as empty buckets, and the line breaks there. The desktop Studio probes while it
 runs. On the Studio server the probe runs in your own Studio with your sign-in,
 so it stops with the idle stop (`STUDIO_IDLE_MINUTES`); the collector has no
 SAS Viya identity of its own and doesn't probe yet. `SINGLESTORE_MCP_VIYA_PROBE`

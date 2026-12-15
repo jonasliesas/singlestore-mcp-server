@@ -45,7 +45,41 @@
   .al-probe .ctl input[type="text"] { width: 300px; max-width: 100%; }
   .al-probe .ctl input.obj { width: 90px; }
   .al-probe td.n, .al-probe th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .al-probe .steps { color: var(--s2-text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .al-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--s2-border); margin: 4px 0 12px; }
+  .al-tabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 6px 12px; cursor: pointer; color: var(--s2-text-2);
+    font-size: var(--s2-fs-sm, 13px); display: inline-flex; align-items: center; gap: 6px; }
+  .al-tabs button[aria-selected="true"] { color: var(--s2-text); font-weight: var(--font-weight-semibold, 600); border-bottom-color: var(--s2-info); }
+  .al-tabs .count { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--s2-bg-3); color: var(--s2-text-2); font-variant-numeric: tabular-nums; font-weight: 400; }
+  .al-tabs .count.bad { background: var(--s2-err-bg); color: var(--s2-err); }
+  .pb { --pb-s1: light-dark(#2a78d6, #3987e5); --pb-s2: light-dark(#eb6834, #d95926); --pb-s3: light-dark(#1baf7a, #199e70);
+    --pb-s4: light-dark(#eda100, #c98500); --pb-s5: light-dark(#4a3aa7, #9085e9); }
+  .pb .al-probe h2 { margin-bottom: 4px; }
+  .pb-lane { padding: 10px 12px; margin-bottom: 12px; overflow: hidden; }
+  .pb-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 26px; margin-bottom: 10px; }
+  .pb-head h2 { font-size: var(--font-text-md-size, 14px); margin: 0 auto 0 0; align-self: center; }
+  .pb-tile .k { font-size: 11px; color: var(--s2-text-3); }
+  .pb-tile .v { font-size: 16px; font-weight: var(--font-weight-semibold, 600); font-variant-numeric: tabular-nums; }
+  .pb-tile .v.good { color: var(--s2-ok); } .pb-tile .v.warn { color: var(--s2-warn); } .pb-tile .v.bad { color: var(--s2-err); }
+  .pb-lane svg { display: block; max-width: 100%; }
+  .pb-grid { stroke: var(--s2-border-2); stroke-width: 1; } .pb-axis { stroke: var(--s2-border); stroke-width: 1; }
+  .pb-tick { font-size: 10.5px; fill: var(--s2-text-3); font-variant-numeric: tabular-nums; }
+  .pb-ok { fill: var(--s2-ok); background: var(--s2-ok); } .pb-some { fill: var(--s2-warn); background: var(--s2-warn); }
+  .pb-fail { fill: var(--s2-err); background: var(--s2-err); } .pb-none { fill: var(--s2-bg-3); background: var(--s2-bg-3); }
+  .pb-line { fill: none; stroke: var(--pb-s1); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+  .pb-band { fill: var(--pb-s1); opacity: .14; } .pb-dot { fill: var(--pb-s1); }
+  .pb-faildot { fill: var(--s2-err); stroke: var(--s2-bg); stroke-width: 1.5; }
+  .pb-hit { fill: transparent; } .pb-hit:hover { fill: var(--s2-text); fill-opacity: .07; }
+  .pb-key { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--s2-text-2); }
+  .pb-key span, .pb-steplegend span { display: inline-flex; align-items: center; gap: 5px; }
+  .pb-key i, .pb-steplegend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .pb-key i.pb-none { border: 1px solid var(--s2-border); } .pb-key i.pb-linekey { height: 2px; width: 16px; background: var(--pb-s1); }
+  .pb-steps { margin-top: 10px; }
+  .pb-scroll { max-height: 300px; overflow: auto; }
+  .pb-scroll th { position: sticky; top: 0; background: var(--s2-bg); }
+  .pb-cap { font-size: 11px; color: var(--s2-text-3); margin-bottom: 4px; }
+  .pb-stepbar { display: flex; height: 12px; border-radius: 3px; overflow: hidden; gap: 2px; }
+  .pb-stepbar span { min-width: 2px; }
+  .pb-steplegend { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 5px; font-size: 11px; color: var(--s2-text-2); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -55,14 +89,14 @@ const { h, fmt } = S2;
 const root = document.getElementById("root");
 const REFRESH_MS = 15000;
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
-const state = { data: null, error: null, show: "open", busy: false, draft: {}, saving: false, probe: null, probeDraft: null, probeBusy: false };
+const state = { data: null, error: null, show: "open", busy: false, draft: {}, saving: false, probe: null, probeDraft: null, probeBusy: false, tab: "alerts", period: "24h" };
 const SEV = { critical: ["err", "Critical"], warning: ["warn", "Warning"], info: ["info", "Info"] };
 const ago = (t) => (t ? S2.fmt.relTime(t) : "–");
 const clock = (t) => (t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 
 async function load() {
   // The SAS Viya probe's panel loads next to the alerts; if it can't, the alerts still show.
-  const probe = S2.callTool("viya_probe_data", {}).then((p) => { state.probe = p; }, () => {});
+  const probe = S2.callTool("viya_probe_data", { period: state.period }).then((p) => { state.probe = p; }, () => {});
   try { state.data = await S2.callTool("alerts_data", {}); state.error = null; }
   catch (e) { state.error = e; }
   await probe;
@@ -149,33 +183,124 @@ function serverPanel(sv) {
         get: () => ({ columns: ["User", "Severity", "Alert", "Detail", "Last seen"], rows: rows.map((a) => [a.user, a.severity, a.title ?? a.kind, a.detail, a.last_seen]) }) })) : null));
 }
 
-// The SAS Viya probe: settings, the latest run and the statistics per period (from its local history).
+// ---------------------------------------------------------------- the SAS Viya probe tab
+// Settings, then per probe a lane for the chosen period (figures, a status strip, the response time and where the
+// time goes), the failed runs, the latest runs and the statistics of every period. All from the probe's local history.
 const PROBE_BADGE = { ok: ["ok", "OK"], fail: ["err", "Failed"], skipped: ["plain", "Skipped"] };
-async function probeAct(tool, args, message) {
-  state.probeBusy = true; render();
-  try {
-    state.probe = await S2.callTool(tool, args);
-    if (tool === "viya_probe_update") state.probeDraft = null;
-    S2.toast(typeof message === "function" ? message(state.probe) : message, "ok");
-    await load();  // a failed probe is an alert
-    if (S2.embedded()) window.parent.postMessage({ type: "s2-alerts-changed" }, "*");
-  } catch (e) { S2.toast(e.message, "err"); }
-  state.probeBusy = false; render();
+const PROBE_NAMES = ["auth", "compute", "cas", "report"];
+const PERIODS = [["24h", "Day"], ["7d", "Week"], ["30d", "Month"], ["90d", "3 months"]];
+const NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k);
+  return el;
 }
-function probePanel() {
-  const p = state.probe;
-  if (!p) return null;
+const secs = (v) => (v == null ? "–" : `${Number(v).toFixed(v < 10 ? 2 : 1)} s`);
+const stepName = (k) => k.replaceAll("_", " ");
+const probeArgs = (extra = {}) => ({ ...extra, period: state.period });
+
+async function probeAct(tool, args, message) {
+  state.probeBusy = true; state.probeRunning = tool === "viya_probe_run"; render();
+  try {
+    state.probe = await S2.callTool(tool, probeArgs(args));
+    if (tool === "viya_probe_update") state.probeDraft = null;
+    if (message) S2.toast(typeof message === "function" ? message(state.probe) : message, "ok");
+    if (tool !== "viya_probe_data") {
+      await load();  // a failed probe is an alert
+      if (S2.embedded()) window.parent.postMessage({ type: "s2-alerts-changed" }, "*");
+    }
+  } catch (e) { S2.toast(e.message, "err"); }
+  state.probeBusy = false; state.probeRunning = false; render();
+}
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(v)), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+function bucketLabel(rep, i) {
+  const a = new Date((rep.t0 + i * rep.bucket_s) * 1000), b = new Date((rep.t0 + (i + 1) * rep.bucket_s) * 1000);
+  const hm = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = (d) => d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  return rep.bucket_s >= 86400 ? day(a) : `${day(a)} ${hm(a)}–${hm(b)}`;
+}
+function axisLabel(rep, t) {
+  const d = new Date(t * 1000);
+  return rep.key === "24h" ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { weekday: rep.key === "7d" ? "short" : undefined, day: "numeric", month: rep.key === "7d" ? undefined : "short" });
+}
+
+// One probe's period as a picture: a strip of time buckets coloured by outcome, and under it the average response
+// time per bucket as a line (the slowest run as a faint band above it). A bucket with no run stays empty: the line
+// breaks there. Hovering a bucket says what happened in it.
+function probeChart(rep, s, width) {
+  const W = Math.max(420, width), m = { l: 44, r: 10 }, stripH = 14, gap = 8, plotH = 92, axisH = 18;
+  const H = stripH + gap + plotH + axisH, pw = W - m.l - m.r, n = rep.buckets, bw = pw / n, top = stripH + gap;
+  const ymax = niceMax(Math.max(0, ...s.buckets.map((b) => b[3] ?? 0)) * 1.05);
+  const x = (i) => m.l + i * bw, xc = (i) => x(i) + bw / 2, y = (v) => top + plotH - (v / ymax) * plotH;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+    "aria-label": `Outcome and response time per time bucket: ${s.runs} runs, ${s.failures} failed, median ${secs(s.p50_s)}` });
+  // the grid and the y axis
+  for (const v of [0, ymax / 2, ymax]) {
+    svg.append(svgEl("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: v ? "pb-grid" : "pb-axis" }),
+      svgEl("text", { x: m.l - 6, y: y(v) + 3.5, class: "pb-tick", "text-anchor": "end" }, `${Number(v.toFixed(ymax < 1 ? 2 : ymax < 10 ? 1 : 0))} s`));
+  }
+  // the time axis: about six labels
+  const every = Math.max(1, Math.round(n / 6));
+  for (let i = 0; i <= n; i += every) {
+    const anchor = i === 0 ? "start" : i >= n ? "end" : "middle";
+    svg.append(svgEl("text", { x: x(i), y: H - 4, class: "pb-tick", "text-anchor": anchor }, axisLabel(rep, rep.t0 + i * rep.bucket_s)));
+  }
+  // the status strip
+  s.buckets.forEach((b, i) => {
+    const cls = !b[0] ? "pb-none" : !b[1] ? "pb-ok" : b[1] < b[0] ? "pb-some" : "pb-fail";
+    svg.append(svgEl("rect", { x: x(i) + 0.5, y: 0, width: Math.max(1, bw - 1), height: stripH, rx: 1.5, class: cls }));
+  });
+  // the response time: slowest as a band, the average as a line, in runs of buckets that have data
+  let run = [];
+  const flush = () => {
+    if (!run.length) return;
+    if (run.length > 1) {
+      svg.append(svgEl("path", { class: "pb-band", d: `M${run.map((i) => `${xc(i)},${y(s.buckets[i][3])}`).join("L")}L${[...run].reverse().map((i) => `${xc(i)},${y(s.buckets[i][2])}`).join("L")}Z` }));
+      svg.append(svgEl("path", { class: "pb-line", d: `M${run.map((i) => `${xc(i)},${y(s.buckets[i][2])}`).join("L")}` }));
+    } else svg.append(svgEl("circle", { class: "pb-dot", cx: xc(run[0]), cy: y(s.buckets[run[0]][2]), r: 2 }));
+    run = [];
+  };
+  s.buckets.forEach((b, i) => { if (b[0]) run.push(i); else flush(); });
+  flush();
+  s.buckets.forEach((b, i) => { if (b[1]) svg.append(svgEl("circle", { class: "pb-faildot", cx: xc(i), cy: y(b[3]), r: 3 })); });
+  // one hover target per bucket, over the strip and the plot
+  s.buckets.forEach((b, i) => {
+    const what = !b[0] ? "no runs" : `${b[0]} run${b[0] === 1 ? "" : "s"}, ${b[1]} failed · average ${secs(b[2])}, slowest ${secs(b[3])}`;
+    svg.append(svgEl("rect", { x: x(i), y: 0, width: bw, height: top + plotH, class: "pb-hit" }, svgEl("title", {}, `${bucketLabel(rep, i)}\n${what}`)));
+  });
+  return svg;
+}
+
+function probeLane(rep, name, width) {
+  const s = rep.probes[name];
+  const steps = Object.entries(s.steps ?? {});
+  const total = steps.reduce((a, [, v]) => a + v, 0);
+  const tile = (label, value, cls) => h("div", { class: "pb-tile" }, h("div", { class: "k" }, label), h("div", { class: `v${cls ? ` ${cls}` : ""}` }, value));
+  return h("section", { class: "s2-card pb-lane", "aria-label": `Probe ${name}` },
+    h("div", { class: "pb-head" },
+      h("h2", {}, name),
+      tile("Availability", `${fmt.number(s.availability, s.availability === 100 ? 0 : 2)} %`, s.failures ? (s.availability < 99 ? "bad" : "warn") : "good"),
+      tile("Failed runs", `${fmt.number(s.failures)} of ${fmt.number(s.runs)}`),
+      tile("Median", secs(s.p50_s)), tile("95th percentile", secs(s.p95_s)), tile("Slowest", secs(s.max_s))),
+    probeChart(rep, s, width),
+    steps.length > 1 && total > 0 ? h("div", { class: "pb-steps", "aria-label": "Average seconds per step of the passed runs" },
+      h("div", { class: "pb-cap" }, "Where the time goes (average of the passed runs)"),
+      h("div", { class: "pb-stepbar" }, steps.map(([k, v], i) => h("span", { style: { width: `${(100 * v) / total}%`, background: `var(--pb-s${(i % 5) + 1})` }, title: `${stepName(k)}: ${secs(v)}` }))),
+      h("div", { class: "pb-steplegend" }, steps.map(([k, v], i) => h("span", {}, h("i", { style: { background: `var(--pb-s${(i % 5) + 1})` } }), `${stepName(k)} ${secs(v)}`)))) : null);
+}
+
+function probeSettings(p) {
   const c = { ...p.config, ...(state.probeDraft ?? {}) };
   const set = (k, v) => { state.probeDraft = { ...(state.probeDraft ?? {}), [k]: v }; const b = document.getElementById("al-probe-save"); if (b) b.disabled = false; };
-  if (!p.config.source) return h("section", { class: "s2-card al-server al-probe" }, h("h2", {}, "SAS Viya probe"),
-    h("div", { class: "line" }, "No SAS Viya connection is set up. Add one in Connections to probe SAS Viya."));
-  const latest = p.recent?.[0];
-  const names = ["auth", "compute", "cas", "report"].filter((n) => p.ranges.some((r) => r.probes[n]) || latest?.results.some((r) => r.name === n));
-  const cell = (s) => (s ? [h("strong", {}, `${fmt.number(s.availability, 2)} %`), ` · ${fmt.number(s.avg_s, 2)} s avg · ${fmt.number(s.max_s, 2)} s max · ${fmt.number(s.failures)} of ${fmt.number(s.runs)} failed`] : "–");
-  const stepsOf = (r) => Object.entries(r.steps ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${Number(v).toFixed(2)}`).join(" · ");
-  const st = p.status ?? {};
-  return h("section", { class: "s2-card al-server al-probe", "aria-label": "SAS Viya probe" },
-    h("h2", {}, "SAS Viya probe"),
+  const latest = p.recent?.[0], st = p.status ?? {};
+  return h("section", { class: "s2-card al-server al-probe", "aria-label": "SAS Viya probe settings" },
     h("div", { class: "line" },
       `Checks that SAS Viya answers real work on ${p.config.source}: a Compute session that runs SAS code, a CAS session that runs actions` +
       (p.config.report_id ? " and a report that renders. " : " (set a report to also render one). ") +
@@ -189,22 +314,62 @@ function probePanel() {
       h("input", { class: "s2-input obj", type: "text", value: c.report_object, placeholder: "Object", "aria-label": "Report object name", title: "The name of one object in the report, e.g. ve22", oninput: (e) => set("report_object", e.target.value.trim()) }),
       h("button", { id: "al-probe-save", class: "s2-btn primary", disabled: state.probeBusy || !state.probeDraft, onclick: () => probeAct("viya_probe_update", state.probeDraft ?? {}, "Probe settings saved") }, "Save"),
       h("button", { class: "s2-btn", disabled: state.probeBusy, title: "Starts a Compute and a CAS session of its own on SAS Viya and deletes them again", onclick: () => probeAct("viya_probe_run", {}, (r) => (r.run?.results?.some((x) => x.status === "fail") ? "Probe ran: something failed" : "Probe ran: all passed")) },
-        state.probeBusy ? h("span", { class: "s2-spinner" }) : null, "Run now")),
-    latest ? h("table", { "aria-label": "Latest probe run" },
-      h("tr", {}, ["Probe", "Status", "Seconds", "Latest run"].map((x, i) => h("th", { class: i === 2 ? "n" : "" }, x))),
-      latest.results.map((r) => h("tr", {},
-        h("td", {}, h("strong", {}, r.name)),
-        h("td", {}, h("span", { class: `s2-badge ${(PROBE_BADGE[r.status] ?? ["plain"])[0]}` }, (PROBE_BADGE[r.status] ?? [null, r.status])[1])),
-        h("td", { class: "n" }, r.status === "skipped" ? "" : Number(r.seconds).toFixed(2)),
-        h("td", { class: "d" }, r.message, stepsOf(r) ? h("div", { class: "steps" }, stepsOf(r)) : null)))) : null,
-    names.length ? h("table", { "aria-label": "Probe statistics per period" },
-      h("tr", {}, h("th", {}, "Availability"), p.ranges.map((r) => h("th", {}, r.label))),
-      names.map((n) => h("tr", {}, h("td", {}, h("strong", {}, n)), p.ranges.map((r) => h("td", { class: "d" }, cell(r.probes[n])))))) : null,
-    names.length ? h("div", { style: { marginTop: "6px" } }, S2.tableActions({ name: "viya-probe", what: "the SAS Viya probe statistics per period (availability %, average and slowest seconds, failed runs)",
-      get: () => ({ columns: ["Probe", "Period", "Runs", "Failed", "Availability %", "Avg s", "Max s"],
-        rows: p.ranges.flatMap((r) => names.filter((n) => r.probes[n]).map((n) => [n, r.label, r.probes[n].runs, r.probes[n].failures, r.probes[n].availability, r.probes[n].avg_s, r.probes[n].max_s])) }) })) : null,
-    h("div", { class: "al-note" }, "The probe uses your SAS Viya sign-in and sessions of its own named viya-probe, deleted after each run. A period only counts the runs made in it: " +
-      "nothing is recorded while this Studio isn't running. A failing probe is a critical alert until it passes again."));
+        state.probeRunning ? h("span", { class: "s2-spinner" }) : null, "Run now")),
+    h("div", { class: "al-note" }, "The probe uses your SAS Viya sign-in and sessions of its own named viya-probe, deleted after each run. " +
+      "A failing probe is a critical alert until it passes again."));
+}
+
+function probeTab() {
+  const p = state.probe;
+  if (!p) return h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Loading the probe…");
+  if (!p.config.source) return h("div", { class: "s2-empty" }, "No SAS Viya connection is set up. Add one in Connections to probe SAS Viya.");
+  const rep = p.report ?? { probes: {}, failures: [], failures_total: 0 };
+  const names = PROBE_NAMES.filter((n) => rep.probes[n]);
+  const all = PROBE_NAMES.filter((n) => p.ranges.some((r) => r.probes[n]));
+  const width = Math.max(420, Math.min(1500, root.clientWidth) - 26);
+  const cell = (s) => (s ? [h("strong", {}, `${fmt.number(s.availability, 2)} %`), ` · ${fmt.number(s.avg_s, 2)} s avg · ${fmt.number(s.max_s, 2)} s max · ${fmt.number(s.failures)} of ${fmt.number(s.runs)} failed`] : "–");
+  const badge = (r) => (r ? h("span", { class: `s2-badge ${(PROBE_BADGE[r.status] ?? ["plain"])[0]}`, title: r.message }, r.status === "skipped" ? "Skipped" : secs(r.seconds)) : "");
+  const periodLabel = PERIODS.find(([k]) => k === (rep.key ?? state.period))?.[1].toLowerCase() ?? "";
+  return h("div", { class: "pb" },
+    probeSettings(p),
+    h("div", { class: "al-bar" },
+      h("span", { class: "al-seg", role: "group", "aria-label": "Period" },
+        PERIODS.map(([k, label]) => h("button", { "aria-pressed": String(state.period === k), disabled: state.probeBusy, onclick: () => { state.period = k; probeAct("viya_probe_data", {}); } }, label))),
+      h("span", { class: "pb-key" },
+        h("span", {}, h("i", { class: "pb-ok" }), "all passed"), h("span", {}, h("i", { class: "pb-some" }), "some failed"),
+        h("span", {}, h("i", { class: "pb-fail" }), "all failed"), h("span", {}, h("i", { class: "pb-none" }), "no runs"),
+        h("span", {}, h("i", { class: "pb-linekey" }), "average seconds, band up to the slowest run"))),
+    names.length ? names.map((n) => probeLane(rep, n, width))
+      : h("div", { class: "s2-empty" }, `No runs in the last ${periodLabel}. Turn the background check on, or press Run now.`),
+    names.length ? h("section", { class: "s2-card al-server al-probe" },
+      h("h2", {}, rep.failures_total ? `Failed runs (${fmt.number(rep.failures_total)}${rep.failures_total > rep.failures.length ? `, latest ${rep.failures.length} shown` : ""})` : "Failed runs"),
+      rep.failures.length ? h("div", { class: "pb-scroll" }, h("table", { "aria-label": "Failed probe runs in the period" },
+        h("tr", {}, ["Time", "Probe", "Seconds", "What failed"].map((x, i) => h("th", { class: i === 2 ? "n" : "" }, x))),
+        rep.failures.map((f) => h("tr", {}, h("td", { title: ago(f.t), style: { whiteSpace: "nowrap" } }, clock(f.t)), h("td", {}, h("strong", {}, f.probe)),
+          h("td", { class: "n" }, Number(f.seconds).toFixed(2)), h("td", { class: "d" }, f.message)))))
+        : h("div", { class: "line" }, `No probe failed in the last ${periodLabel}.`),
+      rep.failures.length ? h("div", { style: { marginTop: "6px" } }, S2.tableActions({ name: "viya-probe-failures", what: `the failed SAS Viya probe runs of the last ${periodLabel}`,
+        get: () => ({ columns: ["Time", "Probe", "Seconds", "What failed"], rows: rep.failures.map((f) => [f.t, f.probe, f.seconds, f.message]) }),
+        question: "What do these SAS Viya probe failures have in common, and what should I check on the Viya side?" })) : null) : null,
+    p.recent?.length ? h("section", { class: "s2-card al-server al-probe" },
+      h("h2", {}, `Latest runs (${p.recent.length})`),
+      h("div", { class: "pb-scroll" }, h("table", { "aria-label": "Latest probe runs" },
+        h("tr", {}, h("th", {}, "Time"), all.map((n) => h("th", {}, n)), h("th", {}, "Message")),
+        p.recent.map((run) => {
+          const by = Object.fromEntries(run.results.map((r) => [r.name, r]));
+          const bad = run.results.filter((r) => r.status === "fail");
+          return h("tr", {}, h("td", { title: ago(run.t), style: { whiteSpace: "nowrap" } }, clock(run.t)), all.map((n) => h("td", {}, badge(by[n]))),
+            h("td", { class: "d" }, bad.length ? bad.map((r) => `${r.name}: ${r.message}`).join(" · ") : "all passed"));
+        })))) : null,
+    all.length ? h("section", { class: "s2-card al-server al-probe" },
+      h("h2", {}, "Every period"),
+      h("table", { "aria-label": "Probe statistics per period" },
+        h("tr", {}, h("th", {}, "Probe"), p.ranges.map((r) => h("th", {}, r.label))),
+        all.map((n) => h("tr", {}, h("td", {}, h("strong", {}, n)), p.ranges.map((r) => h("td", { class: "d" }, cell(r.probes[n])))))),
+      h("div", { style: { marginTop: "6px" } }, S2.tableActions({ name: "viya-probe", what: "the SAS Viya probe statistics per period (availability %, average and slowest seconds, failed runs)",
+        get: () => ({ columns: ["Probe", "Period", "Runs", "Failed", "Availability %", "Avg s", "Max s"],
+          rows: p.ranges.flatMap((r) => all.filter((n) => r.probes[n]).map((n) => [n, r.label, r.probes[n].runs, r.probes[n].failures, r.probes[n].availability, r.probes[n].avg_s, r.probes[n].max_s])) }) })),
+      h("div", { class: "al-note" }, "A period only counts the runs made in it: nothing is recorded while this Studio isn't running, and those times show as empty buckets above.")) : null);
 }
 
 function rulesPanel() {
@@ -264,6 +429,7 @@ function render() {
   if (!d) { fill(root, state.error ? S2.errorBox(state.error) : h("div", { class: "s2-empty" }, h("span", { class: "s2-spinner" }), " Loading alerts…")); return; }
   const st = d.status;
   const list = visible();
+  const probeFailing = Boolean(state.probe?.recent?.[0]?.results.some((r) => r.status === "fail"));
   const confirmClear = async () => {
     if (await S2.confirmDanger({ title: "Clear all alerts?", detail: `All ${fmt.number(d.total)} alerts leave the list, also the unacknowledged ones (an alert that is still the case comes back at the next check).`, confirmLabel: "Clear all" }))
       act("alerts_clear", {}, (r) => `${r.cleared} cleared`);
@@ -282,11 +448,15 @@ function render() {
       h("button", { class: "s2-btn", disabled: state.busy, onclick: () => act("alerts_check_now", {}, "Checked") }, state.busy ? h("span", { class: "s2-spinner" }) : null, "Check now"),
       S2.openInBrowserButton("alerts", () => ({})),
       S2.fullscreenButton()),
+    h("div", { class: "al-tabs", role: "tablist" },
+      [["alerts", "Alerts", d.unacknowledged ? h("span", { class: "count" }, fmt.number(d.unacknowledged)) : null],
+       ["probe", "SAS Viya probe", probeFailing ? h("span", { class: "count bad" }, "failing") : null]].map(([k, label, extra]) =>
+        h("button", { role: "tab", "aria-selected": String(state.tab === k), onclick: () => { state.tab = k; render(); } }, label, extra))),
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
-    st.last_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Last check: ${st.last_error}`) : null,
-    serverPanel(d.server),
-    probePanel(),
-    h("div", { class: "al-main" },
+    state.tab === "probe" ? probeTab() : null,
+    state.tab === "alerts" && st.last_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Last check: ${st.last_error}`) : null,
+    state.tab === "alerts" ? serverPanel(d.server) : null,
+    state.tab === "alerts" ? h("div", { class: "al-main" },
       h("div", {},
         h("div", { class: "al-bar" },
           h("span", { class: "al-seg", role: "group", "aria-label": "Show" },
@@ -300,7 +470,7 @@ function render() {
             get: () => ({ columns: alertCols, rows: alertRows(list) }), question: "Which of these alerts matter, what likely caused them and what should I do?" }) : null),
         list.length ? h("div", { class: "al-list" }, list.slice(0, 200).map(alertItem))
           : h("div", { class: "s2-empty" }, state.show === "open" ? "No unacknowledged alerts." : state.show === "active" ? "Nothing is active right now." : "No alerts yet.")),
-      rulesPanel()));
+      rulesPanel()) : null);
   S2.updateModelContext(`User is viewing Alerts: ${d.unacknowledged} unacknowledged, ${d.active} active.\n` +
     (d.alerts ?? []).slice(0, 8).map((a) => `[${a.severity}] ${a.title}${a.active ? " (active)" : ""}${a.acked ? "" : " (unacknowledged)"}: ${String(a.detail ?? "").slice(0, 140)}`).join("\n"));
 }
@@ -319,7 +489,8 @@ await S2.connect({
 });
 window.addEventListener("s2:connection-changed", () => load());
 // The view opens with the alerts (the tool result); the SAS Viya probe's panel follows.
-S2.callTool("viya_probe_data", {}).then((p) => { state.probe = p; render(); }, () => {});
+S2.callTool("viya_probe_data", { period: state.period }).then((p) => { state.probe = p; render(); }, () => {});
+window.addEventListener("resize", () => { if (state.tab === "probe" && state.data) render(); });
 </script>
 </body>
 </html>

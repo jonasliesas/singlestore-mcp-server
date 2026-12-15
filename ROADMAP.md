@@ -254,8 +254,9 @@ review polish round on branch `claude/polish`).
 - **SAS Viya probe** (2026-12-15, branch `claude/viya-probe`, offline tests + one run against Zeus; the panel not
   hand-tested yet): `viya_probe.py` checks that Viya answers real work (own Compute session with SAS code, own CAS
   session with actions, one VA report object rendered and read), every 5 min when turned on (Settings → Monitoring,
-  off by default), with the active Viya connection's sign-in. Results in `probe.db`; the Alerts view's panel shows
-  the latest run and availability / average / slowest / failed runs for the last day, week, month and 3 months; a
+  off by default), with the active Viya connection's sign-in. Results in `probe.db`; the Alerts view's second tab
+  shows per probe and period (day / week / month / 3 months) availability, median / p95 / slowest, a status strip
+  and the response time per time bucket, the seconds per step, the failed runs and the latest runs; a
   failing probe is a `viya_probe` alert (`alerts.record_external`). The standalone version for a Datadog Agent is in
   `sas-demos/tools/viya_probe`.
 
@@ -266,7 +267,7 @@ review polish round on branch `claude/polish`).
   OAuth client with client credentials and a compute context with a shared account) from the Viya admin, its secret
   in the hub's Secret (`STUDIO_PROBE_*`), handed to the collector on stdin; then `probe_runs` in the repository
   (`repository.TABLES`, a `remote` read for the Studios' panel) and the Studios stop probing themselves, as with the
-  alert checks. Also open: a UI test of the panel, and a chart of the response time over time.
+  alert checks. Also open: a UI test of the tab.
 - **History tools round (2026-12-05, branch `claude/history-tools`)**: compare two tests, saved-statement slowdown
   alert, alerts checked by the collector in the server version, live top statements during a capture, test captures
   with a SAS Viya user (CAS sessions list + audit, by time). **Check on Zeus:** a VA report opened by another user
