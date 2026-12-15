@@ -43,6 +43,9 @@ Backlog and agreed designs: [ROADMAP.md](ROADMAP.md). User docs: [README.md](REA
   - GitHub Actions (`.github/workflows/tests.yml`) runs ruff + the offline subset on Windows and Linux on every push;
     keep offline tests free of cluster, credentials and Windows-only paths.
 - Markers: `cluster`, `notebook`, `sas`, `assistants`, `ui` (`--strict-markers`). Lint: `ruff check`.
+- Notebook packages: `notebook_kernel.PACKAGES` = the `notebook` dependency group in `pyproject.toml`, locked in `uv.lock`
+  together with the app (so shared packages get one version). After `uv lock`, run `python scripts/lock_notebook.py` to
+  refresh `notebook_constraints.txt` (the desktop and the image install with it; `tests/test_notebook_lock.py` checks it).
 - Add a test for every bug fixed in a UI app (`tests/ui/test_apps.py`) and every new tool.
 - `perf/perf.py` – timing report; the cluster is ~120 ms+ per round trip, so fewer, pooled and
   parallel queries matter more than anything else. `perf/startup.py` – how fast the Workspace opens

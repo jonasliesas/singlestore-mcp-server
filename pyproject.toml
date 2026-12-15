@@ -29,6 +29,25 @@ dev = [
     "pytest-playwright>=0.5",
     "ruff>=0.6",
 ]
+# The notebook kernels' environment (a separate venv, never the app's own): notebook_kernel.PACKAGES, locked here so
+# the desktop and the server image install the same, tested versions - and the packages the app also uses get the
+# app's version. src/singlestore_mcp/notebook_constraints.txt is exported from this (scripts/lock_notebook.py).
+notebook = [
+    "ipykernel",
+    "jupyter-client",
+    "pandas",
+    "matplotlib",
+    "singlestoredb",
+    "sqlalchemy",
+    "sqlalchemy-singlestoredb",
+    "ibis-framework",
+    "scikit-learn",
+    "saspy",
+    "swat",
+    "sas-dlpy",
+    "sasctl",
+    "sasoptpy",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

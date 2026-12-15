@@ -42,6 +42,9 @@ PACKAGES = ["ipykernel", "jupyter_client", "pandas", "matplotlib", "singlestored
             # SAS: SAS cells (saspy), CAS (swat), DLPy, model management (sasctl), optimization (sasoptpy)
             "saspy", "swat", "sas-dlpy", "sasctl", "sasoptpy"]
 PYTHON_VERSION = "3.12"
+# The tested versions of PACKAGES and everything they pull in, from uv.lock's notebook group (scripts/lock_notebook.py):
+# the desktop and the server image install these, and the packages the app itself uses get the app's version.
+CONSTRAINTS = Path(__file__).with_name("notebook_constraints.txt")
 _IDLE_SECONDS = 1800
 _MAX_KERNELS = 8
 _MAX_RUNS = 200
@@ -242,7 +245,8 @@ def _install(extra: list[str] | None = None) -> None:
             steps = [([uv, "pip", "install", "--python", str(target), *extra], "Installing " + " ".join(extra) + "…")]
         else:
             steps = [] if py.exists() else [([uv, "venv", str(env), "--python", PYTHON_VERSION, "--seed"], "Creating the Python environment…")]
-            steps.append(([uv, "pip", "install", "--python", str(py), *PACKAGES], "Installing " + ", ".join(PACKAGES) + "…"))
+            pins = ["-c", str(CONSTRAINTS)] if CONSTRAINTS.exists() else []
+            steps.append(([uv, "pip", "install", "--python", str(py), *pins, *PACKAGES], "Installing " + ", ".join(PACKAGES) + "…"))
         for cmd, label in steps:
             _log(label)
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

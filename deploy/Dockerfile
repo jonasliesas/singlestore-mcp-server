@@ -25,11 +25,12 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
-# The shared notebook environment, from the app's own package list (one list for the desktop and the server).
+# The shared notebook environment, from the app's own package list (one list for the desktop and the server), at the
+# versions locked in uv.lock (notebook_constraints.txt).
 ARG INSTALL_NOTEBOOKS=1
 RUN if [ "$INSTALL_NOTEBOOKS" = "1" ]; then \
       uv venv /opt/notebook-env --python /usr/local/bin/python3.12 --seed \
-      && uv pip install --python /opt/notebook-env/bin/python \
+      && uv pip install --python /opt/notebook-env/bin/python -c /src/src/singlestore_mcp/notebook_constraints.txt \
            $(/app/.venv/bin/python -c "from singlestore_mcp.notebook_kernel import PACKAGES; print(' '.join(PACKAGES))") \
       && touch /opt/notebook-env/.s2-ready; \
     else mkdir -p /opt/notebook-env; fi
