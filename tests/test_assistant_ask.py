@@ -11,8 +11,9 @@ from singlestore_mcp import assistant
 
 
 @pytest.fixture
-def held(monkeypatch):
-    """ask() with a fake Claude whose jobs run until released."""
+def held(monkeypatch, tmp_path):
+    """ask() with a fake Claude whose jobs run until released (Claude's own login, never the PC's chosen LLM server)."""
+    monkeypatch.setenv("SINGLESTORE_MCP_HOME", str(tmp_path))
     release = threading.Event()
     runs: list[str] = []
 
