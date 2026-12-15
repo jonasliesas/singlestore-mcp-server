@@ -129,6 +129,42 @@ def test_no_tokens_in_logs(users: dict[str, Browser], hub: Hub, logon: FakeSasLo
         assert st.token not in text
 
 
+def _actions(hub: Hub, user: str, tool: str) -> list[dict]:
+    path = Path(hub.cfg.data_dir) / "hub" / "audit.jsonl"
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return [r for r in rows if r.get("event") == "action" and r.get("user") == user and r.get("tool") == tool]
+
+
+def test_user_actions_reach_the_hubs_audit_log_by_its_level(users: dict[str, Browser], hub: Hub) -> None:
+    alice = users["alice"]
+    deadline = time.time() + 10
+    # a change (a saved statement), a read and the editor's own plumbing, at the default level "changes"
+    tab = call(alice, "sql_editor_state")["tab_id"]
+    call(alice, "sql_editor_save_draft", {"sql": "select 'draft-text'", "tab_id": tab})
+    r = alice.call("saved_sql_save", {"sql": "UPDATE t SET name = 'Ann' WHERE id = 1", "note": "audit test"})
+    assert r.status == 200
+    while not _actions(hub, "alice", "saved_sql_save") and time.time() < deadline:
+        time.sleep(0.2)
+    got = _actions(hub, "alice", "saved_sql_save")
+    assert got and got[-1]["source"] == "workspace" and got[-1]["text"].startswith("UPDATE t SET")
+    assert got[-1]["text_fp"] and "ms" in got[-1]
+    assert not _actions(hub, "alice", "sql_editor_state")            # a read: not at "changes"
+    assert not _actions(hub, "alice", "sql_editor_save_draft")       # plumbing: never
+
+    # the admin raises the level on the admin page: reads are logged from then on, and the change itself is logged
+    page = alice.get("/admin")
+    assert "Audit log" in page.text
+    assert alice.post_form("/admin/audit", {"csrf": page.hidden("csrf"), "level": "everything", "sql": "fingerprint"}).status == 303
+    call(alice, "sql_editor_state")
+    deadline = time.time() + 10
+    while not _actions(hub, "alice", "sql_editor_state") and time.time() < deadline:
+        time.sleep(0.2)
+    assert _actions(hub, "alice", "sql_editor_state")
+    assert any(e["event"] == "audit_settings_changed" and e["by"] == "alice" for e in hub.audit.tail(20))
+    assert users["bob"].post_form("/admin/audit", {"csrf": "x", "level": "security", "sql": "full"}).status == 403
+    hub.audit.change("changes", "truncated", by="test")
+
+
 def test_sign_out_stops_only_that_users_studio(users: dict[str, Browser], hub: Hub) -> None:
     bob = users["bob"]
     proc = hub.spawner.get("bob").proc

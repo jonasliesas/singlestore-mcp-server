@@ -216,13 +216,17 @@ def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """run one Studio tool as a view does: {"content": [...], "structuredContent": {...}, "isError": bool}"""
     from mcp.server.mcpserver.exceptions import ToolError
 
+    from . import audit_events
     from .server_impl import mcp
 
+    started = time.monotonic()
     try:
-        res = asyncio.run(mcp.call_tool(name, args))
+        out = asyncio.run(mcp.call_tool(name, args)).model_dump(by_alias=True, exclude_none=True, mode="json")
     except ToolError as exc:
-        return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
-    return res.model_dump(by_alias=True, exclude_none=True, mode="json")
+        out = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+    ok, err = audit_events.result_error(out)
+    audit_events.record("chat", name, args, ok, int((time.monotonic() - started) * 1000), err, mcp)
+    return out
 
 
 # ---- the policy per tool (chat_tools.csv) ------------------------------------------------------------------------

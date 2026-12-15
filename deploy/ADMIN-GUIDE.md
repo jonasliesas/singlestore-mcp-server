@@ -283,8 +283,8 @@ group (or list) gave it.
 - **Admin page:** `https://studio.<internal-domain>/admin` for the SAS user ids in `STUDIO_ADMINS` - who is signed in,
   running Studios with memory, stop one (also signs that user out), recent audit events.
 - **Health:** `GET /healthz` (no sign-in) - used by the probes.
-- **Logs:** `kubectl logs` shows the audit lines (`audit {...}`); each user's Studio writes `studio.log` in their state
-  folder. No passwords, tokens, codes or cookies are logged.
+- **Logs:** `kubectl logs` shows the audit lines (`audit {...}`, see *Audit log* below); each user's Studio writes
+  `studio.log` in their state folder. No passwords, tokens, codes or cookies are logged.
 - **Sizing:** measured ~145 MB per running Studio right after opening, plan ~200-300 MB in use (README, Sizing);
   idle ones stop after `STUDIO_IDLE_MINUTES`; at most `STUDIO_MAX_USERS` (an admin may start one more to reach /admin).
 - **A crashed or hung Studio** is started again on the user's next request ("Your Studio is restarting"); one that
@@ -294,6 +294,101 @@ group (or list) gave it.
   Studio repository are the cluster's history, not their files: they age out with the retention.
 - **Workloads** are shared: `/data/shared/workloads` (all users see, run, change and delete them).
 - **Alerts:** each user's own rules and alerts; the admin page lists everyone's open ones.
+
+## Audit log
+
+The hub keeps one audit log of the Studio server: sign-ins and sign-outs, refused access, Studio starts and stops,
+admin actions, and **what users do in Studio**. Each user action is one tool call (every button, query, save or
+delete in the Workspace, and every tool the Chat runs). The user's Studio reports it to the hub over a channel only
+the hub reads; the hub adds the time and the user, so a Studio can't log in another user's name.
+
+**Where it goes**
+
+- `/data/hub/audit.jsonl` on the data volume: one JSON object per line. A new file each day (UTC): the day before
+  becomes `audit-YYYY-MM-DD.jsonl`, and files older than `STUDIO_AUDIT_KEEP_DAYS` (default 90) are deleted.
+- The container log (`kubectl logs`), the same object after `audit `: the cluster's log collector picks it up, so
+  the log can go to Azure Monitor / Log Analytics, Splunk or Elastic without anything else running. For a record
+  that is kept longer, or can't be changed from the pod, ship it from there.
+- The admin page lists the latest 50 events.
+
+**Level** (`STUDIO_AUDIT_LEVEL`, default `changes`). Hub events are logged at every level.
+
+| Level | User actions logged |
+|---|---|
+| `security` | Changes to access and credentials: security changes (grants, users, roles), SingleStore and SAS connections saved or deleted, sign-ins to SingleStore (Entra ID) and SAS Viya, LLM server settings |
+| `changes` | `security`, plus everything that changes or runs something: SQL that isn't a read (DML, DDL, `CALL`, `SET` ...), pipelines, workloads, saved statements, files, alerts, settings, killed queries, SAS code, notebook cells, CAS loads, Viya probe runs |
+| `everything` | `changes`, plus every read (queries, views opened and refreshed, plans, exports) and every question to Claude (Chat, Ask Claude) |
+
+A query's kind comes from its SQL: a statement that only reads (`SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `WITH` without
+writes) is a read; one write in a script makes the call a change. At `everything`, the same read by the same user with
+the same arguments is logged once a minute, so views that refresh themselves don't fill the log. The Workspace's
+own plumbing (drafts saved while typing, tab order, warming an assistant, status polls) is never logged.
+
+**SQL and code text** (`STUDIO_AUDIT_SQL`, default `truncated`): how the statement, SAS code, notebook cell or
+question of an action is logged.
+
+| Mode | In the log |
+|---|---|
+| `truncated` | The first 200 characters, plus `text_length` when it was longer |
+| `full` | The whole text (up to 20,000 characters) |
+| `fingerprint` | No text: only `text_fp` and `text_length` |
+
+Statements can hold personal data in their values (names, account numbers). With `full` or `truncated`, protect
+the log like the data itself. `text_fp` is in every mode: the same statement with other values (numbers and quoted
+strings) has the same fingerprint, so you can find every run of it without its values.
+
+**Changing it.** On the admin page, *Audit log*: choose the level and the SQL mode and *Save*. It takes effect at
+once for every user, is logged as `audit_settings_changed` (who, before and after), and is kept in
+`/data/hub/audit-settings.json` across restarts; while that file exists it wins over the ConfigMap. Delete the file to
+go back to the ConfigMap's values.
+
+**Format.** Every line is one JSON object, UTF-8, one line per event:
+
+```json
+{"ts": "2026-12-15T13:05:41Z", "event": "action", "user": "jdoe", "source": "workspace", "tool": "sql_editor_execute",
+ "kind": "change", "ok": true, "ms": 184, "connection": "Zeus SASDP", "args": {"database": "SASDP", "tab_id": "t3"},
+ "text_field": "sql", "text": "UPDATE customers SET segment = 'B' WHERE id = 42", "text_fp": "9f2c4e1a07b3d815"}
+```
+
+Fields of every event:
+
+| Field | Meaning |
+|---|---|
+| `ts` | Time, UTC, ISO 8601 (`YYYY-MM-DDTHH:MM:SSZ`) |
+| `event` | What happened: `action` for a user action, else a hub event (below) |
+| `user` | The SAS user id (for hub events where it applies) |
+
+Fields of `action` (a user action):
+
+| Field | Meaning |
+|---|---|
+| `source` | `workspace` (a view in the browser) or `chat` (a tool the Chat ran, also after the user confirmed it) |
+| `tool` | The Studio tool, e.g. `sql_editor_execute`, `security_change_apply`, `workload_run` (README, *Tools*) |
+| `kind` | `security`, `delete`, `change`, `run` (SAS code, notebook cells, workloads), `ask` (a question to Claude) or `read` |
+| `ok` | `true` when the call succeeded, `false` when it failed or was refused |
+| `ms` | How long the call took, milliseconds |
+| `connection` | The user's active SingleStore connection (its name) |
+| `args` | The call's other arguments in short: text cut at 120 characters, lists as `[n items]`, objects as their keys. Arguments whose name looks like a secret are left out |
+| `text_field` | Which argument held the text: `sql`, `query`, `source`, `code`, `text`, ... |
+| `text` | The SQL, code or question, by the SQL mode |
+| `text_fp` | Fingerprint of the text (16 hex characters) |
+| `text_length` | Length of the text, when it isn't logged whole |
+| `error` | The first 300 characters of the error, when `ok` is `false` |
+
+Hub events (`event`), with their own fields: `hub_start`, `hub_stop`, `login` (`ip`, `mode`, `app_via`, `notebooks`),
+`login_denied` / `login_failed` / `login_rate_limited` (`ip`, `reason`), `logout`, `access_changed`, `access_revoked`,
+`access_check_failed`, `studio_start`, `studio_stop`, `studio_full`, `studio_start_failed`, `studio_reseed_failed`,
+`admin_stop` (`by`), `audit_settings_changed` (`by`, `level`, `sql`, `level_before`, `sql_before`), `csrf_blocked`,
+`cross_site_link`, `kernel_start` / `kernel_start_failed` / `kernel_stop` (kernel gateway), `collector_start` /
+`collector_start_failed` / `collector_exited` (Studio repository).
+
+Never in the log: passwords, tokens, authorization codes, cookies, keys, or query results. The hub drops any field
+whose name looks like a secret, even if a Studio sends one.
+
+**Trust.** The hub writes the file; users can't reach it. With `STUDIO_NOTEBOOKS=local`, notebook code runs as the
+same operating-system user as that user's Studio, so it could add false lines *in that user's own name*. It can't
+change the file or log as another user. With the kernel gateway (`STUDIO_NOTEBOOKS=gateway`), notebook code runs in
+another pod and can't do that either.
 
 ## Notebooks: `STUDIO_NOTEBOOKS=local` (test version)
 

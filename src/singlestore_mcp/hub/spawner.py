@@ -404,6 +404,12 @@ class Spawner:
                     break
             for raw in st.proc.stdout:  # type: ignore[union-attr] - keep draining (never block the child)
                 line = raw.decode("utf-8", "replace").strip()
+                if line.startswith("STUDIO-AUDIT "):  # what the user did (audit_events): the hub adds who and when
+                    try:
+                        self.audit.studio_event(st.user, json.loads(line[len("STUDIO-AUDIT "):]))
+                    except Exception:  # noqa: BLE001 - a bad line changes nothing
+                        pass
+                    continue
                 if line.startswith("STUDIO-ACCESS ") and self.on_access is not None:
                     try:
                         self.on_access(st, json.loads(line[len("STUDIO-ACCESS "):]))

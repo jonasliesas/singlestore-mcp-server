@@ -74,7 +74,8 @@ class _HubServer(ThreadingHTTPServer):
 class Hub:
     def __init__(self, cfg: HubConfig, audit: Audit | None = None) -> None:
         self.cfg = cfg
-        self.audit = audit or Audit(cfg.hub_dir() / "audit.jsonl")
+        self.audit = audit or Audit(cfg.hub_dir() / "audit.jsonl", level=cfg.audit_level, sql=cfg.audit_sql,
+                                    keep_days=cfg.audit_keep_days)
         self.sessions = SessionStore(cfg.session_hours * 3600)
         self.spawner = Spawner(cfg, self.audit)
         self.spawner.on_access = self.studio_access
@@ -415,6 +416,8 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                     return self._logout()
                 if path == "/admin/stop":
                     return self._admin_stop()
+                if path == "/admin/audit":
+                    return self._admin_audit()
                 return self._send(404, pages.message("Not found", "There's nothing here.", ("Open Studio", "/")))
             except _GONE:
                 return None
@@ -545,7 +548,18 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                             "last_activity": k.last_activity, "channels": k.channels} for k in hub.broker.kernels()]
                 kernels.append({"gateway": cfg.gateway_url, "healthy": hub.broker.healthy()})
             return self._send(200, pages.admin(rows, sess, hub.audit.tail(50), s.csrf, limits, warning, kernels,
-                                               all_alerts(cfg)))
+                                               all_alerts(cfg), hub.audit.settings()))
+
+        def _admin_audit(self) -> None:
+            s = self._admin_session()
+            form = self._form()
+            if s is None or not secrets.compare_digest(form.get("csrf", ""), s.csrf):
+                return self._send(403, pages.message("Forbidden", "The admin page is for Studio admins.", ("Account", "/account"), True))
+            try:
+                hub.audit.change(form.get("level", ""), form.get("sql", ""), by=s.user)
+            except ValueError:
+                return self._send(400, pages.message("Not changed", "Unknown audit level or SQL mode.", ("Admin", "/admin"), True))
+            return self._redirect("/admin")
 
         def _admin_stop(self) -> None:
             s = self._admin_session()

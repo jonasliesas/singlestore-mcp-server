@@ -136,6 +136,30 @@ def _kernels(kernels: list[dict[str, Any]] | None) -> str:
             f"<table><tr><th>User</th><th>Kernel</th><th>Use</th><th>Started</th><th>Last activity</th><th>Connected</th></tr>{rows}</table>")
 
 
+_AUDIT_LEVELS = (("security", "Security: sign-ins, access and security changes, admin actions"),
+                 ("changes", "Changes: also everything that changes something (writing SQL, DDL, pipelines, workloads, "
+                             "deletions, SAS and notebook code, Viya jobs)"),
+                 ("everything", "Everything: also every read (queries, views opened, exports) and questions to Claude"))
+_AUDIT_SQL = (("truncated", "First 200 characters"), ("full", "Full text"), ("fingerprint", "Fingerprint only (no values)"))
+
+
+def _audit(audit: dict[str, Any] | None, csrf: str) -> str:
+    """The audit log's level and SQL mode, which a Studio admin can change (logged as audit_settings_changed)."""
+    if audit is None:
+        return ""
+    def opts(choices: tuple[tuple[str, str], ...], current: str) -> str:
+        return "".join(f'<option value="{v}"{" selected" if v == current else ""}>{escape(t)}</option>' for v, t in choices)
+    who = (f" Changed by <code>{escape(audit['changed_by'])}</code> at {escape(audit['changed_at'])} UTC; the ConfigMap's value is "
+           f"{escape(audit['default_level'])} / {escape(audit['default_sql'])}.") if audit.get("changed_by") else ""
+    return (f"<h2>Audit log</h2><p>What users do in Studio is logged to <code>/data/hub/audit.jsonl</code> and the container log, "
+            f"by this level; sign-ins and admin actions always. A new file each day, kept {escape(str(audit.get('keep_days')))} days."
+            f"{who}</p>"
+            f'<form method="post" action="/admin/audit" class="row"><input type="hidden" name="csrf" value="{escape(csrf)}">'
+            f'<label>Level <select name="level">{opts(_AUDIT_LEVELS, audit["level"])}</select></label>'
+            f'<label>SQL and code text <select name="sql">{opts(_AUDIT_SQL, audit["sql"])}</select></label>'
+            '<button class="btn small" type="submit">Save</button></form>')
+
+
 def _alerts(alerts: list[dict[str, Any]] | None) -> str:
     """Every user's open alerts (not acknowledged): each Studio checks with its user's own connection and rules."""
     if alerts is None:
@@ -150,7 +174,7 @@ def _alerts(alerts: list[dict[str, Any]] | None) -> str:
 
 def admin(rows: list[dict[str, Any]], sessions: list[dict[str, Any]], events: list[dict[str, Any]], csrf: str,
           limits: dict[str, Any], warning: str | None = None, kernels: list[dict[str, Any]] | None = None,
-          alerts: list[dict[str, Any]] | None = None) -> str:
+          alerts: list[dict[str, Any]] | None = None, audit: dict[str, Any] | None = None) -> str:
     studio_rows = "".join(
         f"<tr><td><code>{escape(r['user'])}</code></td><td>{escape(str(r.get('pid') or ''))}</td><td>{escape(r['state'])}</td>"
         f"<td>{_ago(r.get('started'))}</td><td>{_ago(r.get('last_activity'))}</td><td>{_mb(r.get('rss'))}</td>{_access(r)}"
@@ -171,5 +195,6 @@ def admin(rows: list[dict[str, Any]], sessions: list[dict[str, Any]], events: li
 <h2>Studios</h2><table><tr><th>User</th><th>PID</th><th>State</th><th>Started</th><th>Last use</th><th>Memory</th><th>Studio access</th><th>Notebooks</th><th></th></tr>{studio_rows}</table>
 {_kernels(kernels)}
 {_alerts(alerts)}
+{_audit(audit, csrf)}
 <h2>Signed in</h2><table><tr><th>User</th><th>Name</th><th>Address</th><th>Signed in</th><th>Last request</th><th>Studio access</th><th>Notebooks</th></tr>{session_rows}</table>
 <h2>Recent events</h2><table><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>Details</th></tr>{event_rows}</table></div>""", wide=True)

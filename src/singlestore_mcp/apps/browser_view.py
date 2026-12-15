@@ -36,6 +36,7 @@ from typing import Any, Protocol
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .. import audit_events
 from ..browser_address import new_token
 from . import splash
 from ._core import page_html
@@ -276,13 +277,16 @@ class BrowserView:
         started = time.monotonic()
         try:
             result = asyncio.run(self._mcp.call_tool(name, arguments))
+            out = result.model_dump(by_alias=True, exclude_none=True, mode="json")
         except ToolError as exc:
-            return _error_result(str(exc))
+            out = _error_result(str(exc))
         finally:
             took = time.monotonic() - started
             if took >= SLOW_CALL_S:
                 log.info("slow call: %s took %.1f s", name, took)
-        return result.model_dump(by_alias=True, exclude_none=True, mode="json")
+        ok, err = audit_events.result_error(out)  # an unexpected exception raised above: no event (it isn't a call)
+        audit_events.record("workspace", name, arguments, ok, int(took * 1000), err, self._mcp)
+        return out
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         view = self

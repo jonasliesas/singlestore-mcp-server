@@ -81,6 +81,9 @@ class HubConfig:
     pip_mode: str = "off"                 # STUDIO_PIP_MODE: mirror | pypi | off
     pip_index: str = ""
     notebook_python: str = ""             # STUDIO_NOTEBOOK_PYTHON: the shared notebook environment's python
+    audit_level: str = "changes"          # STUDIO_AUDIT_LEVEL: security | changes | everything (admin page can change it)
+    audit_sql: str = "truncated"          # STUDIO_AUDIT_SQL: full | truncated | fingerprint
+    audit_keep_days: int = 90             # STUDIO_AUDIT_KEEP_DAYS: daily audit files kept this many days
     assistant: bool = False
     metrics: bool = True
     default_s2: dict[str, str] = field(default_factory=dict)
@@ -253,6 +256,9 @@ def load() -> HubConfig:
         pip_mode=pip_mode,
         pip_index=pip_index,
         notebook_python=_env("STUDIO_NOTEBOOK_PYTHON"),
+        audit_level=(_env("STUDIO_AUDIT_LEVEL") or "changes").lower(),
+        audit_sql=(_env("STUDIO_AUDIT_SQL") or "truncated").lower(),
+        audit_keep_days=max(1, _int("STUDIO_AUDIT_KEEP_DAYS", 90)),
         assistant=_flag("STUDIO_ASSISTANT", False),
         metrics=_flag("STUDIO_METRICS", True),
         default_s2=default_s2,
