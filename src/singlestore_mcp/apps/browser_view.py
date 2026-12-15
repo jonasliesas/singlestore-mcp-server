@@ -338,7 +338,7 @@ class BrowserView:
                 if route == "":
                     page = splash.expand(_HOST_PAGE.read_text(encoding="utf-8"))
                     if view._public_base is not None:  # server mode: the hub's account page (sign out) next to it
-                        page = page.replace("<!--S2:SERVER-->", '<script>window.S2_SERVER = { account: "../account" };</script>', 1)
+                        page = page.replace("<!--S2:SERVER-->", '<script>window.S2_SERVER = { account: "../account", admin: "../admin" };</script>', 1)
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
                 if route == "ping":
                     return self._json(200, {"ok": True})

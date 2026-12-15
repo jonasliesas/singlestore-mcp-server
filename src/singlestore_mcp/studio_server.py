@@ -204,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     key = cfg.get("secret_key") or os.environ.get("SINGLESTORE_MCP_SECRET_KEY") or None
     server_mode.set_secret_key(key)
     server_mode.set_user(cfg.get("user") or os.environ.get("SINGLESTORE_STUDIO_USER") or None)
+    server_mode.set_admin(bool(cfg.get("admin")))  # the hub's word: the Workspace shows its Admin button (the hub checks again)
     sas_client = cfg.get("sas_client") or {}
     server_mode.set_sas_client(sas_client.get("id"), sas_client.get("secret"))
     server_mode.set_gateway(cfg.get("gateway"))  # STUDIO_NOTEBOOKS=gateway: the hub's kernel broker + this Studio's key

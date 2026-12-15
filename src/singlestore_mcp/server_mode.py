@@ -137,6 +137,15 @@ def user() -> str | None:
     return _state["user"]
 
 
+def set_admin(on: bool) -> None:
+    _state["admin"] = bool(on)
+
+
+def is_admin() -> bool:
+    """A Studio admin on the hub (only for showing the Admin button: the hub's admin page checks for itself)."""
+    return bool(_state.get("admin")) and enabled()
+
+
 class FeatureOff(PermissionError):
     """A feature that is off for this user or server (notebooks, package installs): the app shows the message."""
 
@@ -150,5 +159,6 @@ SIGN_IN_OFF = ("This sign-in opens a browser on the machine running Studio, so i
 def features() -> dict[str, Any]:
     """What the apps should show (sent with the Workspace's opening result)."""
     return {"server": enabled(), "notebooks": notebooks_enabled(), "assistant": assistant_enabled(), "user": user(),
+            "admin": is_admin(),
             "notes": {"notebooks": None if notebooks_enabled() else NOTEBOOKS_OFF,
                       "assistant": None if assistant_enabled() else ASSISTANT_OFF}}

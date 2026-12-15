@@ -366,6 +366,7 @@ async function open() {
     if (ev.data?.type === "s2-splash") { splash.status(String(ev.data.text ?? "")); return; }
     if (ev.data?.type === "s2-splash-done") { splashDone(); return; }
     if (ev.data?.type === "s2-account" && window.S2_SERVER?.account) { location.href = window.S2_SERVER.account; return; }
+    if (ev.data?.type === "s2-admin" && window.S2_SERVER?.admin) { location.href = window.S2_SERVER.admin; return; }
     const { id, method, params: p, jsonrpc } = ev.data ?? {};
     if (jsonrpc !== "2.0" || !method) return;
     switch (method) {

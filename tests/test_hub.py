@@ -402,6 +402,11 @@ def test_admin_page_and_stop(hub: Hub, logon: FakeSasLogon) -> None:
     assert bob.get("/admin").status == 403  # not an admin
     page = alice.get("/admin")
     assert page.status == 200 and "bob" in page.text and "Memory" in page.text
+    assert 'href="/studio/"' in page.text and 'aria-current="page">Overview' in page.text
+    assert 'name="level"' not in page.text                            # the audit settings are on their own tab
+    audit = alice.get("/admin?tab=audit")
+    assert 'aria-current="page">Audit log' in audit.text and 'name="level"' in audit.text and 'name="keep"' in audit.text
+    assert "Memory" not in audit.text and "hub_start" in audit.text   # its latest events, not the Studios
     r = alice.post_form("/admin/stop", {"csrf": page.hidden("csrf"), "user": "bob"})
     assert r.status == 303
     assert hub.spawner.get("bob") is None

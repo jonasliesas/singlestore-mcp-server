@@ -197,6 +197,8 @@ class Audit:
 
     # ---- reading -----------------------------------------------------------------------------------------------
     def tail(self, n: int = 50) -> list[dict[str, Any]]:
+        if n <= 0:
+            return []
         try:
             lines = self.path.read_text(encoding="utf-8").splitlines()[-n:]
         except OSError:

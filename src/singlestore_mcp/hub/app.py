@@ -392,7 +392,7 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 if path == "/logout":  # a link (e.g. from Studio) lands on the account page's Sign out button
                     return self._account()
                 if path == "/admin":
-                    return self._admin()
+                    return self._admin((query.get("tab") or ["overview"])[0])
                 return self._send(404, pages.message("Not found", "There's nothing here.", ("Open Studio", "/")))
             except _GONE:
                 return None
@@ -518,7 +518,7 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 return None
             return s
 
-        def _admin(self) -> None:
+        def _admin(self, tab: str = "overview") -> None:
             s = self._admin_session()
             if s is None:
                 if self._session() is None:
@@ -547,8 +547,8 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 kernels = [{"user": k.user, "id": k.id[:8], "purpose": k.purpose, "started": k.created,
                             "last_activity": k.last_activity, "channels": k.channels} for k in hub.broker.kernels()]
                 kernels.append({"gateway": cfg.gateway_url, "healthy": hub.broker.healthy()})
-            return self._send(200, pages.admin(rows, sess, hub.audit.tail(50), s.csrf, limits, warning, kernels,
-                                               all_alerts(cfg), hub.audit.settings()))
+            return self._send(200, pages.admin(rows, sess, hub.audit.tail(200 if tab == "audit" else 0), s.csrf, limits, warning,
+                                               kernels, all_alerts(cfg), hub.audit.settings(), tab=tab))
 
         def _admin_audit(self) -> None:
             s = self._admin_session()
@@ -560,8 +560,8 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                                  keep=form.get("keep"))
             except ValueError:
                 return self._send(400, pages.message("Not changed", "Unknown audit level, SQL mode or rotation, or a number "
-                                                     "of files outside 1-3650.", ("Admin", "/admin"), True))
-            return self._redirect("/admin")
+                                                     "of files outside 1-3650.", ("Admin", "/admin?tab=audit"), True))
+            return self._redirect("/admin?tab=audit")
 
         def _admin_stop(self) -> None:
             s = self._admin_session()

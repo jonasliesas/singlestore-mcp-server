@@ -20,6 +20,9 @@ h1{font-size:21px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 8px}p{margin:8p
 .brand svg{width:28px;height:28px;flex:none}.brand b{color:var(--studio)}
 .brand.big{flex-direction:column;gap:12px;margin:4px 0 20px;font-size:19px}
 .brand.big svg{width:72px;height:72px;filter:drop-shadow(0 6px 14px rgb(98 16 190 / .28))}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:18px 0 6px}
+.tabs a{padding:8px 16px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a:hover{color:var(--text)}.tabs a[aria-current="page"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
 .btn{display:inline-block;font:inherit;padding:8px 18px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);
 color:#fff;text-decoration:none;cursor:pointer}.btn.ghost{background:transparent;color:var(--accent)}
 .btn.small{padding:3px 10px;font-size:13px}input[type=text]{font:inherit;width:100%;padding:8px 10px;border-radius:6px;
@@ -158,7 +161,7 @@ def _audit(audit: dict[str, Any] | None, csrf: str) -> str:
     who = (f" Changed by <code>{escape(audit['changed_by'])}</code> at {escape(audit['changed_at'])} UTC; the ConfigMap's values: "
            f"{escape(str(d.get('level')))}, {escape(str(d.get('sql')))}, {escape(str(d.get('rotate')))}, keep "
            f"{escape(str(d.get('keep')))}.") if audit.get("changed_by") else ""
-    return (f"<h2>Audit log</h2><p>What users do in Studio is logged to <code>/data/hub/audit.jsonl</code> and the container log, "
+    return (f"<h2>Settings</h2><p>What users do in Studio is logged to <code>/data/hub/audit.jsonl</code> and the container log, "
             f"by this level; sign-ins and admin actions always. A new file each {_PERIOD.get(audit['rotate'], 'day')}; "
             f"the newest {escape(str(audit['keep']))} old files are kept ({escape(str(audit.get('old_files', 0)))} now).{who}</p>"
             f'<form method="post" action="/admin/audit" class="row"><input type="hidden" name="csrf" value="{escape(csrf)}">'
@@ -184,7 +187,9 @@ def _alerts(alerts: list[dict[str, Any]] | None) -> str:
 
 def admin(rows: list[dict[str, Any]], sessions: list[dict[str, Any]], events: list[dict[str, Any]], csrf: str,
           limits: dict[str, Any], warning: str | None = None, kernels: list[dict[str, Any]] | None = None,
-          alerts: list[dict[str, Any]] | None = None, audit: dict[str, Any] | None = None) -> str:
+          alerts: list[dict[str, Any]] | None = None, audit: dict[str, Any] | None = None, tab: str = "overview") -> str:
+    """Two tabs: Overview (Studios, kernels, alerts, who is signed in) and Audit log (its settings and the latest events)."""
+    tab = "audit" if tab == "audit" and audit is not None else "overview"
     studio_rows = "".join(
         f"<tr><td><code>{escape(r['user'])}</code></td><td>{escape(str(r.get('pid') or ''))}</td><td>{escape(r['state'])}</td>"
         f"<td>{_ago(r.get('started'))}</td><td>{_ago(r.get('last_activity'))}</td><td>{_mb(r.get('rss'))}</td>{_access(r)}"
@@ -200,11 +205,19 @@ def admin(rows: list[dict[str, Any]], sessions: list[dict[str, Any]], events: li
         f"<td>{escape(', '.join(f'{k}={v}' for k, v in e.items() if k not in ('ts', 'event', 'user')))}</td></tr>" for e in events)
     lim = ", ".join(f"{k}: {v}" for k, v in limits.items())
     warn = f'<p class="err"><strong>{escape(warning[:1].upper() + warning[1:])}.</strong></p>' if warning else ""
-    return page("Admin", f"""<div class="card">{_brand()}<h1>Admin</h1><p>{escape(lim)}</p>{warn}
-<div class="row"><a class="btn ghost" href="/account">Account</a><a class="btn ghost" href="/admin">Refresh</a></div>
-<h2>Studios</h2><table><tr><th>User</th><th>PID</th><th>State</th><th>Started</th><th>Last use</th><th>Memory</th><th>Studio access</th><th>Notebooks</th><th></th></tr>{studio_rows}</table>
-{_audit(audit, csrf)}
+    here = "/admin?tab=audit" if tab == "audit" else "/admin"
+    tabs = "".join(f'<a href="{href}"{' aria-current="page"' if key == tab else ""}>{label}</a>'
+                   for key, href, label in (("overview", "/admin", "Overview"), ("audit", "/admin?tab=audit", "Audit log"))
+                   if key == "overview" or audit is not None)
+    if tab == "audit":
+        body = (f"{_audit(audit, csrf)}<h2>Latest events</h2><table><tr><th>Time (UTC)</th><th>Event</th><th>User</th>"
+                f"<th>Details</th></tr>{event_rows}</table>")
+    else:
+        body = f"""<h2>Studios</h2><table><tr><th>User</th><th>PID</th><th>State</th><th>Started</th><th>Last use</th><th>Memory</th><th>Studio access</th><th>Notebooks</th><th></th></tr>{studio_rows}</table>
 {_kernels(kernels)}
 {_alerts(alerts)}
-<h2>Signed in</h2><table><tr><th>User</th><th>Name</th><th>Address</th><th>Signed in</th><th>Last request</th><th>Studio access</th><th>Notebooks</th></tr>{session_rows}</table>
-<h2>Recent events</h2><table><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>Details</th></tr>{event_rows}</table></div>""", wide=True)
+<h2>Signed in</h2><table><tr><th>User</th><th>Name</th><th>Address</th><th>Signed in</th><th>Last request</th><th>Studio access</th><th>Notebooks</th></tr>{session_rows}</table>"""
+    return page("Admin", f"""<div class="card">{_brand()}<h1>Admin</h1><p>{escape(lim)}</p>{warn}
+<div class="row"><a class="btn" href="/studio/">Back to Studio</a><a class="btn ghost" href="/account">Account</a><a class="btn ghost" href="{here}">Refresh</a></div>
+<nav class="tabs" aria-label="Admin">{tabs}</nav>
+{body}</div>""", wide=True)

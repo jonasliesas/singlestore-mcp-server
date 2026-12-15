@@ -378,7 +378,7 @@ class Spawner:
             st.ready.set()
             return
         cfg = {"token": st.token, "secret_key": self.cfg.user_key(st.user), "user": st.user, "public_base": PUBLIC_BASE,
-               "seed": self.seed(st.user, tokens)}
+               "admin": self.cfg.is_admin(st.user), "seed": self.seed(st.user, tokens)}
         if self.cfg.client_secret:
             cfg["sas_client"] = {"id": self.cfg.client_id, "secret": self.cfg.client_secret}
         if self.broker is not None and self.broker.url:

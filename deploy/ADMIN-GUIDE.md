@@ -312,7 +312,7 @@ the hub reads; the hub adds the time and the user, so a Studio can't log in anot
 - The container log (`kubectl logs`), the same object after `audit `: the cluster's log collector picks it up, so
   the log can go to Azure Monitor / Log Analytics, Splunk or Elastic without anything else running. For a record
   that is kept longer, or can't be changed from the pod, ship it from there.
-- The admin page lists the latest 50 events.
+- The admin page's *Audit log* tab lists the latest 200 events.
 
 **Level** (`STUDIO_AUDIT_LEVEL`, default `changes`). Hub events are logged at every level.
 
@@ -340,7 +340,8 @@ Statements can hold personal data in their values (names, account numbers). With
 the log like the data itself. `text_fp` is in every mode: the same statement with other values (numbers and quoted
 strings) has the same fingerprint, so you can find every run of it without its values.
 
-**Changing it.** On the admin page, *Audit log*: choose the level, the SQL mode, how often a new file starts and how
+**Changing it.** On the admin page (a Studio admin opens it with *Admin* in the Workspace's left rail, or at
+`/admin`), tab *Audit log*: choose the level, the SQL mode, how often a new file starts and how
 many old files are kept, and *Save*. It takes effect at once for every user (fewer files kept: the oldest go at
 once), is logged as `audit_settings_changed` (who, the new values and the ones that changed before), and is kept in
 `/data/hub/audit-settings.json` across restarts; while that file exists it wins over the ConfigMap. Delete the file to

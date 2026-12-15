@@ -71,7 +71,7 @@ def test_studio_page_and_features(users: dict[str, Browser]) -> None:
     b = users["alice"]
     r = open_page(b)
     assert r.status == 200 and "SAS SpeedyStore Studio" in r.text
-    assert 'window.S2_SERVER = { account: "../account" }' in r.text
+    assert 'window.S2_SERVER = { account: "../account", admin: "../admin" }' in r.text
     tool = b.get("/studio/tool?name=sql_editor").json()
     assert tool["name"] == "sql_editor"
     data = call(b, "sql_editor", {})
@@ -80,6 +80,13 @@ def test_studio_page_and_features(users: dict[str, Browser]) -> None:
     assert data["browser_url"].startswith("/studio/?")  # links point at the hub, not 127.0.0.1:<port>/<token>
     assert call(b, "sql_editor_assistant")["disabled"] is True
 
+
+def test_only_a_studio_admin_gets_the_admin_button(users: dict[str, Browser]) -> None:
+    """The hub tells each Studio whether its user is a Studio admin; the Workspace shows Admin in its rail only then."""
+    assert call(users["alice"], "sql_editor")["features"]["admin"] is True
+    assert call(users["bob"], "sql_editor")["features"]["admin"] is False
+    page = open_page(users["alice"])
+    assert 'admin: "../admin"' in page.text
 
 def test_viya_sign_in_is_preloaded_and_renewed(users: dict[str, Browser], logon: FakeSasLogon) -> None:
     state = call(users["alice"], "sas_viya_state")
@@ -152,9 +159,10 @@ def test_user_actions_reach_the_hubs_audit_log_by_its_level(users: dict[str, Bro
     assert not _actions(hub, "alice", "sql_editor_save_draft")       # plumbing: never
 
     # the admin raises the level on the admin page: reads are logged from then on, and the change itself is logged
-    page = alice.get("/admin")
-    assert "Audit log" in page.text
-    assert alice.post_form("/admin/audit", {"csrf": page.hidden("csrf"), "level": "everything", "sql": "fingerprint"}).status == 303
+    page = alice.get("/admin?tab=audit")
+    assert "Audit log" in page.text and 'name="rotate"' in page.text
+    r = alice.post_form("/admin/audit", {"csrf": page.hidden("csrf"), "level": "everything", "sql": "fingerprint"})
+    assert r.status == 303 and r.location == "/admin?tab=audit"
     call(alice, "sql_editor_state")
     deadline = time.time() + 10
     while not _actions(hub, "alice", "sql_editor_state") and time.time() < deadline:
@@ -304,3 +312,4 @@ def test_local_notebooks_for_the_notebook_group_only(tmp_path_factory: pytest.Te
         h.close()
         for u in ("alice", "bob"):
             logon.memberships.pop(u, None)
+
