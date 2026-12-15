@@ -296,7 +296,8 @@ Claude Code for a later "Ask Claude" switch. Kubernetes manifests: [k8s/](k8s/).
 | `STUDIO_SESSION_HOURS` | `10` | Sign-in lifetime |
 | `STUDIO_AUDIT_LEVEL` | `changes` | Audit log of user actions: `security`, `changes` or `everything` (ADMIN-GUIDE, *Audit log*; the admin page can change it) |
 | `STUDIO_AUDIT_SQL` | `truncated` | SQL / code text in the audit log: `truncated` (200 characters), `full` or `fingerprint` |
-| `STUDIO_AUDIT_KEEP_DAYS` | `90` | Days the daily audit files are kept |
+| `STUDIO_AUDIT_ROTATE` | `daily` | A new audit file each `daily`, `weekly` or `monthly` (UTC) |
+| `STUDIO_AUDIT_KEEP` | `90` | How many old audit files are kept (1-3650); older ones are deleted |
 | `STUDIO_DEFAULT_S2_NAME/HOST/PORT/DATABASE` | none | Pre-filled SingleStore connection (no password) |
 | `STUDIO_DEFAULT_S2_USER` | none (each user's SAS user id) | Opt-in, demo environments: one shared SingleStore user for everyone's default connection, kept up to date at each sign-in (ADMIN-GUIDE 7) |
 | `STUDIO_DEFAULT_S2_PASSWORD` | none | **Secret**, only with `STUDIO_DEFAULT_S2_USER`: the shared user's password, stored in each user's encrypted secrets (notebook users can read it) |

@@ -2784,10 +2784,11 @@ workloads with their runs are kept in the same database and come back on a new v
 wait in a local buffer. Setup: [deploy/ADMIN-GUIDE.md](deploy/ADMIN-GUIDE.md), section 7b.
 
 The hub keeps an **audit log** of the server: sign-ins, admin actions and what users do in Studio (every query, change,
-deletion, SAS or notebook run and Chat action, by the level), as JSON lines in `/data/hub/audit.jsonl` (a file a day)
+deletion, SAS or notebook run and Chat action, by the level), as JSON lines in `/data/hub/audit.jsonl`
 and in the container log. The level (`security`, `changes`, `everything`) and how SQL text is logged (`truncated`,
-`full`, `fingerprint`) start from `STUDIO_AUDIT_LEVEL` / `STUDIO_AUDIT_SQL` and a Studio admin can change them on the
-admin page. Levels and the JSON format: [deploy/ADMIN-GUIDE.md](deploy/ADMIN-GUIDE.md), *Audit log*.
+`full`, `fingerprint`), the rotation (a new file daily, weekly or monthly) and how many old files are kept start from
+`STUDIO_AUDIT_LEVEL` / `STUDIO_AUDIT_SQL` / `STUDIO_AUDIT_ROTATE` / `STUDIO_AUDIT_KEEP`, and a Studio admin can change
+them on the admin page. Levels and the JSON format: [deploy/ADMIN-GUIDE.md](deploy/ADMIN-GUIDE.md), *Audit log*.
 
 Install on AKS, step by step: [deploy/INSTALL-AKS.md](deploy/INSTALL-AKS.md). Container image, Kubernetes manifests
 and every setting: [deploy/README.md](deploy/README.md); what the Viya and

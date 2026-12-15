@@ -141,22 +141,32 @@ _AUDIT_LEVELS = (("security", "Security: sign-ins, access and security changes, 
                              "deletions, SAS and notebook code, Viya jobs)"),
                  ("everything", "Everything: also every read (queries, views opened, exports) and questions to Claude"))
 _AUDIT_SQL = (("truncated", "First 200 characters"), ("full", "Full text"), ("fingerprint", "Fingerprint only (no values)"))
+_AUDIT_ROTATE = (("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"))
+
+
+_PERIOD = {"daily": "day", "weekly": "week (Monday, UTC)", "monthly": "month"}
 
 
 def _audit(audit: dict[str, Any] | None, csrf: str) -> str:
-    """The audit log's level and SQL mode, which a Studio admin can change (logged as audit_settings_changed)."""
+    """The audit log's level, SQL mode, rotation and number of old files, which a Studio admin can change (logged as
+    audit_settings_changed)."""
     if audit is None:
         return ""
     def opts(choices: tuple[tuple[str, str], ...], current: str) -> str:
         return "".join(f'<option value="{v}"{" selected" if v == current else ""}>{escape(t)}</option>' for v, t in choices)
-    who = (f" Changed by <code>{escape(audit['changed_by'])}</code> at {escape(audit['changed_at'])} UTC; the ConfigMap's value is "
-           f"{escape(audit['default_level'])} / {escape(audit['default_sql'])}.") if audit.get("changed_by") else ""
+    d = audit.get("defaults") or {}
+    who = (f" Changed by <code>{escape(audit['changed_by'])}</code> at {escape(audit['changed_at'])} UTC; the ConfigMap's values: "
+           f"{escape(str(d.get('level')))}, {escape(str(d.get('sql')))}, {escape(str(d.get('rotate')))}, keep "
+           f"{escape(str(d.get('keep')))}.") if audit.get("changed_by") else ""
     return (f"<h2>Audit log</h2><p>What users do in Studio is logged to <code>/data/hub/audit.jsonl</code> and the container log, "
-            f"by this level; sign-ins and admin actions always. A new file each day, kept {escape(str(audit.get('keep_days')))} days."
-            f"{who}</p>"
+            f"by this level; sign-ins and admin actions always. A new file each {_PERIOD.get(audit['rotate'], 'day')}; "
+            f"the newest {escape(str(audit['keep']))} old files are kept ({escape(str(audit.get('old_files', 0)))} now).{who}</p>"
             f'<form method="post" action="/admin/audit" class="row"><input type="hidden" name="csrf" value="{escape(csrf)}">'
             f'<label>Level <select name="level">{opts(_AUDIT_LEVELS, audit["level"])}</select></label>'
             f'<label>SQL and code text <select name="sql">{opts(_AUDIT_SQL, audit["sql"])}</select></label>'
+            f'<label>New file <select name="rotate">{opts(_AUDIT_ROTATE, audit["rotate"])}</select></label>'
+            f'<label>Old files kept <input type="number" name="keep" min="1" max="3650" value="{escape(str(audit["keep"]))}" '
+            'style="width:6em"></label>'
             '<button class="btn small" type="submit">Save</button></form>')
 
 
@@ -193,8 +203,8 @@ def admin(rows: list[dict[str, Any]], sessions: list[dict[str, Any]], events: li
     return page("Admin", f"""<div class="card">{_brand()}<h1>Admin</h1><p>{escape(lim)}</p>{warn}
 <div class="row"><a class="btn ghost" href="/account">Account</a><a class="btn ghost" href="/admin">Refresh</a></div>
 <h2>Studios</h2><table><tr><th>User</th><th>PID</th><th>State</th><th>Started</th><th>Last use</th><th>Memory</th><th>Studio access</th><th>Notebooks</th><th></th></tr>{studio_rows}</table>
+{_audit(audit, csrf)}
 {_kernels(kernels)}
 {_alerts(alerts)}
-{_audit(audit, csrf)}
 <h2>Signed in</h2><table><tr><th>User</th><th>Name</th><th>Address</th><th>Signed in</th><th>Last request</th><th>Studio access</th><th>Notebooks</th></tr>{session_rows}</table>
 <h2>Recent events</h2><table><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>Details</th></tr>{event_rows}</table></div>""", wide=True)

@@ -42,10 +42,12 @@ data:
   STUDIO_SESSION_HOURS: "10"
   # Audit log of what users do (ADMIN-GUIDE "Audit log"): security | changes | everything. Sign-ins and admin actions
   # are logged at every level. SQL and code text: truncated (first 200 characters) | full | fingerprint (no values).
-  # The admin page can change both; its choice is kept in /data/hub/audit-settings.json and wins over these.
+  # A new file each period (daily | weekly | monthly, UTC); STUDIO_AUDIT_KEEP old files are kept, older ones deleted.
+  # The admin page can change all four; its choice is kept in /data/hub/audit-settings.json and wins over these.
   STUDIO_AUDIT_LEVEL: "changes"
   STUDIO_AUDIT_SQL: "truncated"
-  STUDIO_AUDIT_KEEP_DAYS: "90"
+  STUDIO_AUDIT_ROTATE: "daily"
+  STUDIO_AUDIT_KEEP: "90"
   # Pre-filled SingleStore connection for every new user (no password: each user adds their own). In the same AKS as
   # SAS SpeedyStore: the DDL / aggregator Service, e.g. svc-<...>-ddl.<viya-namespace>.svc.cluster.local
   # (kubectl -n <viya-namespace> get svc | grep -i singlestore).

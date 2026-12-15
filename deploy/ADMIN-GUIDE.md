@@ -304,8 +304,11 @@ the hub reads; the hub adds the time and the user, so a Studio can't log in anot
 
 **Where it goes**
 
-- `/data/hub/audit.jsonl` on the data volume: one JSON object per line. A new file each day (UTC): the day before
-  becomes `audit-YYYY-MM-DD.jsonl`, and files older than `STUDIO_AUDIT_KEEP_DAYS` (default 90) are deleted.
+- `/data/hub/audit.jsonl` on the data volume: one JSON object per line. A new file each period
+  (`STUDIO_AUDIT_ROTATE`: `daily`, the default, `weekly` from Monday or `monthly`, all in UTC): the last period's
+  file becomes `audit-2026-12-15.jsonl`, `audit-2026-W51.jsonl` or `audit-2026-12.jsonl`. The newest
+  `STUDIO_AUDIT_KEEP` (default 90) of those files are kept, and older ones deleted: 90 daily files is about three
+  months, 52 weekly files a year. Size the volume for it: at `everything` a busy server writes far more.
 - The container log (`kubectl logs`), the same object after `audit `: the cluster's log collector picks it up, so
   the log can go to Azure Monitor / Log Analytics, Splunk or Elastic without anything else running. For a record
   that is kept longer, or can't be changed from the pod, ship it from there.
@@ -337,8 +340,9 @@ Statements can hold personal data in their values (names, account numbers). With
 the log like the data itself. `text_fp` is in every mode: the same statement with other values (numbers and quoted
 strings) has the same fingerprint, so you can find every run of it without its values.
 
-**Changing it.** On the admin page, *Audit log*: choose the level and the SQL mode and *Save*. It takes effect at
-once for every user, is logged as `audit_settings_changed` (who, before and after), and is kept in
+**Changing it.** On the admin page, *Audit log*: choose the level, the SQL mode, how often a new file starts and how
+many old files are kept, and *Save*. It takes effect at once for every user (fewer files kept: the oldest go at
+once), is logged as `audit_settings_changed` (who, the new values and the ones that changed before), and is kept in
 `/data/hub/audit-settings.json` across restarts; while that file exists it wins over the ConfigMap. Delete the file to
 go back to the ConfigMap's values.
 
@@ -378,7 +382,8 @@ Fields of `action` (a user action):
 Hub events (`event`), with their own fields: `hub_start`, `hub_stop`, `login` (`ip`, `mode`, `app_via`, `notebooks`),
 `login_denied` / `login_failed` / `login_rate_limited` (`ip`, `reason`), `logout`, `access_changed`, `access_revoked`,
 `access_check_failed`, `studio_start`, `studio_stop`, `studio_full`, `studio_start_failed`, `studio_reseed_failed`,
-`admin_stop` (`by`), `audit_settings_changed` (`by`, `level`, `sql`, `level_before`, `sql_before`), `csrf_blocked`,
+`admin_stop` (`by`), `audit_settings_changed` (`by`, `level`, `sql`, `rotate`, `keep`, and `<setting>_before` for each
+one that changed), `csrf_blocked`,
 `cross_site_link`, `kernel_start` / `kernel_start_failed` / `kernel_stop` (kernel gateway), `collector_start` /
 `collector_start_failed` / `collector_exited` (Studio repository).
 

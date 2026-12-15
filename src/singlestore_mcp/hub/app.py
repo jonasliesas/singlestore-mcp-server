@@ -75,7 +75,7 @@ class Hub:
     def __init__(self, cfg: HubConfig, audit: Audit | None = None) -> None:
         self.cfg = cfg
         self.audit = audit or Audit(cfg.hub_dir() / "audit.jsonl", level=cfg.audit_level, sql=cfg.audit_sql,
-                                    keep_days=cfg.audit_keep_days)
+                                    rotate=cfg.audit_rotate, keep=cfg.audit_keep)
         self.sessions = SessionStore(cfg.session_hours * 3600)
         self.spawner = Spawner(cfg, self.audit)
         self.spawner.on_access = self.studio_access
@@ -556,9 +556,11 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
             if s is None or not secrets.compare_digest(form.get("csrf", ""), s.csrf):
                 return self._send(403, pages.message("Forbidden", "The admin page is for Studio admins.", ("Account", "/account"), True))
             try:
-                hub.audit.change(form.get("level", ""), form.get("sql", ""), by=s.user)
+                hub.audit.change(form.get("level", ""), form.get("sql", ""), by=s.user, rotate=form.get("rotate") or None,
+                                 keep=form.get("keep"))
             except ValueError:
-                return self._send(400, pages.message("Not changed", "Unknown audit level or SQL mode.", ("Admin", "/admin"), True))
+                return self._send(400, pages.message("Not changed", "Unknown audit level, SQL mode or rotation, or a number "
+                                                     "of files outside 1-3650.", ("Admin", "/admin"), True))
             return self._redirect("/admin")
 
         def _admin_stop(self) -> None:

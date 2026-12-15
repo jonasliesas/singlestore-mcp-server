@@ -127,19 +127,52 @@ def test_admin_settings_are_logged_and_kept(tmp_path):
     assert e["event"] == "audit_settings_changed" and e["by"] == "alice" and e["level_before"] == "changes"
     b = _audit(tmp_path, level="security", sql="full")                  # a restart: the admin's choice stays
     assert b.settings()["level"] == "everything" and b.settings()["sql"] == "fingerprint"
-    assert b.settings()["default_level"] == "security" and b.settings()["changed_by"] == "alice"
+    assert b.settings()["defaults"]["level"] == "security" and b.settings()["changed_by"] == "alice"
 
 
-def test_a_new_file_each_day_and_old_files_go(tmp_path):
-    a = _audit(tmp_path, keep_days=30)
+def _age(path: Path, days: float) -> None:
+    t = time.time() - days * 86400
+    os.utime(path, (t, t))
+
+
+def test_a_new_file_each_period_and_only_the_newest_are_kept(tmp_path):
+    a = _audit(tmp_path, keep=2)
     a.record("login", user="alice")
-    yesterday = time.time() - 86400
-    os.utime(a.path, (yesterday, yesterday))
-    old = tmp_path / "audit-2001-01-01.jsonl"
-    old.write_text("{}\n")
-    a._day = ""
+    _age(a.path, 1)                                                   # written yesterday
+    for i, days in enumerate((5, 4, 3)):                              # three older rotated files
+        f = tmp_path / f"audit-2001-01-0{i + 1}.jsonl"
+        f.write_text("{}\n")
+        _age(f, days)
+    a._period = ""
     a.record("login", user="bob")
-    day = time.strftime("%Y-%m-%d", time.gmtime(yesterday))
+    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400))
     assert (tmp_path / f"audit-{day}.jsonl").read_text().count("alice") == 1
     assert "bob" in a.path.read_text() and "alice" not in a.path.read_text()
-    assert not old.exists()
+    left = sorted(p.name for p in a.old_files())
+    assert left == sorted([f"audit-{day}.jsonl", "audit-2001-01-03.jsonl"])   # the newest 2 old files
+    assert a.settings()["old_files"] == 2
+
+
+def test_rotation_and_files_kept_can_be_changed(tmp_path):
+    import datetime
+
+    from singlestore_mcp.hub.audit import _period
+
+    at = datetime.datetime(2026, 12, 15, 9, 0, tzinfo=datetime.UTC)
+    assert (_period(at, "daily"), _period(at, "weekly"), _period(at, "monthly")) == ("2026-12-15", "2026-W51", "2026-12")
+    a = _audit(tmp_path, rotate="weekly", keep=10)
+    for i in range(5):
+        f = tmp_path / f"audit-2026-W0{i + 1}.jsonl"
+        f.write_text("{}\n")
+        _age(f, 40 - i * 7)
+    assert a.change("changes", "truncated", by="alice", rotate="monthly", keep="3") is True
+    assert a.settings()["rotate"] == "monthly" and a.settings()["keep"] == 3
+    assert len(a.old_files()) == 3                                    # fewer kept: the oldest go at once
+    e = a.tail(1)[0]
+    assert e["rotate"] == "monthly" and e["rotate_before"] == "weekly" and e["keep_before"] == 10
+    assert "level_before" not in e                                    # only what changed
+    for bad in ({"rotate": "hourly"}, {"keep": "0"}, {"keep": "x"}, {"keep": 99999}):
+        with pytest.raises(ValueError):
+            a.change("changes", "truncated", by="alice", **bad)
+    b = _audit(tmp_path)                                              # kept across a restart
+    assert (b.rotate, b.keep) == ("monthly", 3)

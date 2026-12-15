@@ -10,8 +10,9 @@ adds the time and the user (the Studio can't choose them), keeps or drops the ev
 statement text by the SQL mode. The level and the SQL mode start from STUDIO_AUDIT_LEVEL / STUDIO_AUDIT_SQL and an
 admin can change them on the admin page (kept in ``audit-settings.json`` next to the log, so they survive restarts).
 
-The file is started anew each day (UTC): the day before becomes ``audit-YYYY-MM-DD.jsonl``; files older than
-STUDIO_AUDIT_KEEP_DAYS are deleted.
+Rotation (STUDIO_AUDIT_ROTATE: daily, weekly or monthly, UTC): when a new period starts, the file of the last one
+becomes ``audit-<period>.jsonl`` (``2026-12-15``, ``2026-W51`` or ``2026-12``); the newest STUDIO_AUDIT_KEEP of those
+files are kept, older ones deleted. An admin can change both on the admin page too.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ LEVEL_KINDS = {"security": {"security"},
                "changes": {"security", "delete", "change", "run"},
                "everything": {"security", "delete", "change", "run", "ask", "read"}}
 SQL_MODES = ("full", "truncated", "fingerprint")
+ROTATIONS = ("daily", "weekly", "monthly")
+KEEP_MAX = 3650
 TRUNCATE_AT = 200
 FULL_MAX = 20_000
 READ_REPEAT_S = 60          # the same read by the same user within this many seconds is logged once
@@ -42,26 +45,31 @@ _STUDIO_FIELDS = ("source", "tool", "kind", "ok", "ms", "connection", "args", "e
 
 class Audit:
     def __init__(self, path: Path, echo: bool = True, level: str = "changes", sql: str = "truncated",
-                 keep_days: int = 90) -> None:
+                 rotate: str = "daily", keep: int = 90) -> None:
         self.path = path
         self.echo = echo
-        self.keep_days = max(1, int(keep_days))
         path.parent.mkdir(parents=True, exist_ok=True)
         self.settings_path = path.with_name("audit-settings.json")
-        self.default_level = level if level in LEVELS else "changes"
-        self.default_sql = sql if sql in SQL_MODES else "truncated"
-        self.level, self.sql, self.changed_by, self.changed_at = self.default_level, self.default_sql, "", ""
+        self.defaults = {"level": level if level in LEVELS else "changes", "sql": sql if sql in SQL_MODES else "truncated",
+                         "rotate": rotate if rotate in ROTATIONS else "daily", "keep": _keep(keep, 90)}
+        self.level, self.sql = self.defaults["level"], self.defaults["sql"]
+        self.rotate, self.keep = self.defaults["rotate"], self.defaults["keep"]
+        self.changed_by, self.changed_at = "", ""
         try:
             saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
             if saved.get("level") in LEVELS:
                 self.level = saved["level"]
             if saved.get("sql") in SQL_MODES:
                 self.sql = saved["sql"]
+            if saved.get("rotate") in ROTATIONS:
+                self.rotate = saved["rotate"]
+            if saved.get("keep") is not None:
+                self.keep = _keep(saved["keep"], self.keep)
             self.changed_by, self.changed_at = str(saved.get("by") or ""), str(saved.get("at") or "")
         except (OSError, ValueError, AttributeError):
             pass
         self._seen: dict[tuple[str, str], float] = {}
-        self._day = ""
+        self._period = ""
 
     # ---- writing -----------------------------------------------------------------------------------------------
     def record(self, event: str, **fields: Any) -> dict[str, Any]:
@@ -78,31 +86,40 @@ class Audit:
                 entry[k] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:300]
         line = json.dumps(entry, ensure_ascii=False)
         with _lock:
-            self._rotate(entry["ts"][:10])
+            self._rotate(_period(datetime.datetime.now(datetime.UTC), self.rotate))
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
         if self.echo:
             print(f"audit {line}", file=sys.stderr, flush=True)
         return entry
 
-    def _rotate(self, today: str) -> None:
-        """a new file each UTC day; old files past keep_days deleted (called under the lock)"""
-        if self._day == today:
+    def _rotate(self, now: str) -> None:
+        """a new file when a new period starts; only the newest ``keep`` old files stay (called under the lock)"""
+        if self._period == now:
             return
         try:
             if self.path.exists():
-                day = datetime.datetime.fromtimestamp(self.path.stat().st_mtime, datetime.UTC).strftime("%Y-%m-%d")
-                if day != today:
-                    dest = self.path.with_name(f"{self.path.stem}-{day}{self.path.suffix}")
-                    if not dest.exists():
-                        self.path.rename(dest)
-            cutoff = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=self.keep_days)).strftime("%Y-%m-%d")
-            for old in self.path.parent.glob(f"{self.path.stem}-????-??-??{self.path.suffix}"):
-                if old.stem[-10:] < cutoff:
-                    old.unlink(missing_ok=True)
+                last = _period(datetime.datetime.fromtimestamp(self.path.stat().st_mtime, datetime.UTC), self.rotate)
+                if last != now:
+                    dest = self.path.with_name(f"{self.path.stem}-{last}{self.path.suffix}")
+                    n = 1
+                    while dest.exists():  # the same period's file already there (e.g. the rotation changed): add one
+                        n += 1
+                        dest = self.path.with_name(f"{self.path.stem}-{last}.{n}{self.path.suffix}")
+                    self.path.rename(dest)
+            self._prune()
         except OSError:
             pass
-        self._day = today
+        self._period = now
+
+    def old_files(self) -> list[Path]:
+        """the rotated files, newest first"""
+        files = [p for p in self.path.parent.glob(f"{self.path.stem}-*{self.path.suffix}") if p != self.path]
+        return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+    def _prune(self) -> None:
+        for old in self.old_files()[self.keep:]:
+            old.unlink(missing_ok=True)
 
     # ---- user actions from a Studio ----------------------------------------------------------------------------
     def studio_event(self, user: str, data: Any) -> dict[str, Any] | None:
@@ -145,25 +162,37 @@ class Audit:
 
     # ---- settings ----------------------------------------------------------------------------------------------
     def settings(self) -> dict[str, Any]:
-        return {"level": self.level, "sql": self.sql, "default_level": self.default_level, "default_sql": self.default_sql,
-                "changed_by": self.changed_by, "changed_at": self.changed_at, "keep_days": self.keep_days}
+        try:
+            files = len(self.old_files())
+        except OSError:
+            files = 0
+        return {"level": self.level, "sql": self.sql, "rotate": self.rotate, "keep": self.keep, "defaults": dict(self.defaults),
+                "changed_by": self.changed_by, "changed_at": self.changed_at, "old_files": files}
 
-    def change(self, level: str, sql: str, by: str) -> bool:
-        """an admin sets the level and the SQL mode (logged; kept across restarts). False: nothing changed."""
-        if level not in LEVELS or sql not in SQL_MODES:
-            raise ValueError("unknown audit level or SQL mode")
-        if (level, sql) == (self.level, self.sql):
+    def change(self, level: str, sql: str, by: str, rotate: str | None = None, keep: Any = None) -> bool:
+        """an admin sets the level, the SQL mode, the rotation and how many old files stay (logged; kept across
+        restarts). False: nothing changed."""
+        rotate = rotate or self.rotate
+        keep = self.keep if keep in (None, "") else _keep(keep, -1)
+        if level not in LEVELS or sql not in SQL_MODES or rotate not in ROTATIONS or keep < 1:
+            raise ValueError("unknown audit level, SQL mode or rotation, or a number of files outside 1-3650")
+        new = {"level": level, "sql": sql, "rotate": rotate, "keep": keep}
+        before = {"level": self.level, "sql": self.sql, "rotate": self.rotate, "keep": self.keep}
+        if new == before:
             return False
-        before = {"level": self.level, "sql": self.sql}
-        self.level, self.sql = level, sql
+        self.level, self.sql, self.rotate, self.keep = level, sql, rotate, keep
         self.changed_by, self.changed_at = by, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
-            self.settings_path.write_text(json.dumps({"level": level, "sql": sql, "by": by, "at": self.changed_at}),
-                                          encoding="utf-8")
+            self.settings_path.write_text(json.dumps({**new, "by": by, "at": self.changed_at}), encoding="utf-8")
         except OSError:
             pass
-        self.record("audit_settings_changed", by=by, level=level, sql=sql, level_before=before["level"],
-                    sql_before=before["sql"])
+        self.record("audit_settings_changed", by=by, **new, **{f"{k}_before": v for k, v in before.items() if new[k] != v})
+        with _lock:
+            self._period = ""                # the new rotation / number of files applies from the next line on
+            try:
+                self._prune()
+            except OSError:
+                pass
         return True
 
     # ---- reading -----------------------------------------------------------------------------------------------
@@ -179,3 +208,21 @@ class Audit:
             except ValueError:
                 continue
         return out
+
+
+def _keep(v: Any, default: int) -> int:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    return n if 1 <= n <= KEEP_MAX else default
+
+
+def _period(at: datetime.datetime, rotate: str) -> str:
+    """the period ``at`` falls in: 2026-12-15 (daily), 2026-W51 (ISO week) or 2026-12 (monthly)"""
+    if rotate == "weekly":
+        y, w, _ = at.isocalendar()
+        return f"{y}-W{w:02d}"
+    if rotate == "monthly":
+        return at.strftime("%Y-%m")
+    return at.strftime("%Y-%m-%d")
