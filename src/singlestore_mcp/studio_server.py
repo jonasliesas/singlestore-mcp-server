@@ -241,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
 
     alerts.start()
     metrics_store.start()
+    from . import viya_probe
+
+    viya_probe.start()
     print(f"STUDIO-READY {view.port}", flush=True)
     if not opts.stdin_config:
         base = public_base or f"http://{bind}:{view.port}/{token}/"

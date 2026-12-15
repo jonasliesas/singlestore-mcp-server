@@ -312,6 +312,9 @@ def main() -> None:
     from . import alerts
 
     alerts.start()  # background alert checks while the workspace server runs
+    from . import viya_probe
+
+    viya_probe.start()  # the SAS Viya probe, when Settings → Monitoring has it on (off by default)
     from . import metrics_store
 
     metrics_store.start()  # metrics history for the Cluster Monitor (SINGLESTORE_MCP_METRICS=0 turns it off)

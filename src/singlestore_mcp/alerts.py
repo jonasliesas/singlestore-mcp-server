@@ -277,6 +277,20 @@ def _record(found: list[dict[str, Any]], source: str, continuing_kinds: set[str]
             a["unwatched"] = True
 
 
+def record_external(found: list[dict[str, Any]], kinds: set[str]) -> None:
+    """Findings of a checker outside ``check_once`` (the SAS Viya probe, on its own interval) into the alert list:
+    its continuing alerts of ``kinds`` that weren't found again have ended. Recorded under the cluster's source, as
+    the cluster checks' alerts, so the next cluster check doesn't take them for another cluster's."""
+    try:
+        source = history_store.source_id()
+    except Exception:  # noqa: BLE001
+        source = "?"
+    with _lock:
+        _load()
+        _record(found, source, kinds, others_unwatched=False)
+        _save()
+
+
 # ------------------------------------------------------------------ the checks
 
 def _q(sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:

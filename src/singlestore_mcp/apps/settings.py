@@ -213,6 +213,16 @@ def _apply_live(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         else:
             alerts.stop(timeout=2)
             done.append("alert checks stopped")
+    key = "monitoring.viya_probe_enabled"
+    if before.get(key) != after.get(key):
+        from .. import viya_probe
+
+        if after[key]:
+            if viya_probe.start():
+                done.append("SAS Viya probe started")
+        else:
+            viya_probe.stop(timeout=2)
+            done.append("SAS Viya probe stopped")
     return done
 
 

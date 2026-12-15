@@ -608,6 +608,9 @@ def run_stdio() -> None:
     from . import alerts
 
     alerts.start()  # background alert checks while the server runs (SINGLESTORE_MCP_ALERTS=0 turns them off)
+    from . import viya_probe
+
+    viya_probe.start()  # the SAS Viya probe, when Settings → Monitoring has it on (off by default)
     from . import metrics_store
 
     metrics_store.start()  # metrics history for the Cluster Monitor, from ~20 s after start (SINGLESTORE_MCP_METRICS=0: off)

@@ -1833,6 +1833,44 @@ and Claude's server are unchanged. `SINGLESTORE_MCP_ALERTS=0` turns the backgrou
 checks off. The Cluster Monitor's metrics history has its own switch,
 `SINGLESTORE_MCP_METRICS=0`.
 
+**SAS Viya probe**
+
+The Alerts view also has a **SAS Viya probe**: a background check that SAS Viya
+answers real work, not only that it replies. It is off until you turn it on (the
+panel's checkbox, or *Settings → Monitoring*), and then runs every 5 minutes
+(60 s to 1 hour) with the active SAS Viya connection's sign-in:
+
+| Probe | What it does | Passes when |
+|---|---|---|
+| `auth` | Gets a valid access token (refreshed when needed) | A token is there |
+| `compute` | Starts a Compute session in the connection's compute context, runs a DATA step and PROC SQL, reads the log, deletes the session | The job completes and the log holds the computed sum |
+| `cas` | Reads the CAS server's state, starts a CAS session, runs `serverStatus`, builds a 1000-row session table and counts it, deletes the session | The state is `running`, every action succeeds and the count is 1000 |
+| `report` | Renders one object of a Visual Analytics report as SVG and reads the object's data (only with a report id set) | A real image and at least one data row come back |
+
+The probe uses sessions of its own, named `viya-probe`, never the SQL Editor's
+kept sessions, and deletes them after each run, also when a step fails. Each
+probe has a time limit (compute 180 s, CAS 60 s, report 90 s); running past it
+is a failure. **Run now** runs it once, also while the background check is off.
+
+Every result is a status (ok, failed, or skipped when the sign-in failed), the
+seconds it took, a message naming the step that failed, and the seconds per
+step. The panel shows the latest run and, per probe, for the **last day, week,
+month and 3 months**: availability % (runs that passed), average and slowest
+seconds, and failed runs of all runs. A skipped probe is not a run: a failed
+sign-in counts once, on `auth`. Results are kept for 400 days in `probe.db` in
+the Studio's data folder. A failing probe is one critical alert that stays
+active until the probe passes again.
+
+For the report probe, use a small report made for it, with one object on a
+table that is always loaded, and give the object's name (for example `ve22`):
+a whole report can render blank when its first page is empty.
+
+A period only counts the runs made in it. The desktop Studio probes while it
+runs. On the Studio server the probe runs in your own Studio with your sign-in,
+so it stops with the idle stop (`STUDIO_IDLE_MINUTES`); the collector has no
+SAS Viya identity of its own and doesn't probe yet. `SINGLESTORE_MCP_VIYA_PROBE`
+(`1` / `0`) overrides the setting.
+
 The workspace rail shows the number of unacknowledged alerts as a red badge
 (it reads the server's in-memory state every 30 seconds; no cluster queries).
 With **Notify me** on, the workspace also shows a browser notification for new
@@ -2425,7 +2463,8 @@ and chat answers come from the in-app assistant.
   resource pool auto-refresh, and *Security changes*: *Run after confirm* or *SQL script only* (nothing runs from
   the Security view; it can only make things stricter than your privileges).
 - *Monitoring*: alert checks on / off and their interval, the metrics sample interval and how long metrics
-  are kept (and a Cluster Monitor refresh interval the Cluster Monitor doesn't read yet).
+  are kept (and a Cluster Monitor refresh interval the Cluster Monitor doesn't read yet); the SAS Viya probe on /
+  off, its interval, and the report (id and object) it renders.
 - *Assistant*: Claude account, model, effort and answer timeout of the in-app assistants, and the Chat
   view's limits (see [Chat](#chat)).
 

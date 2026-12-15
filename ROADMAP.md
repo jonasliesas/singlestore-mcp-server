@@ -251,7 +251,22 @@ review polish round on branch `claude/polish`).
   also in Query History and Alerts; `history_store.mask_secrets` also masks cloud keys, SAS signatures (`sig=`), Kafka
   passwords and every value in a pipeline's CREDENTIALS (stored rows masked again once).
 
+- **SAS Viya probe** (2026-12-15, branch `claude/viya-probe`, offline tests + one run against Zeus; the panel not
+  hand-tested yet): `viya_probe.py` checks that Viya answers real work (own Compute session with SAS code, own CAS
+  session with actions, one VA report object rendered and read), every 5 min when turned on (Settings → Monitoring,
+  off by default), with the active Viya connection's sign-in. Results in `probe.db`; the Alerts view's panel shows
+  the latest run and availability / average / slowest / failed runs for the last day, week, month and 3 months; a
+  failing probe is a `viya_probe` alert (`alerts.record_external`). The standalone version for a Datadog Agent is in
+  `sas-demos/tools/viya_probe`.
+
 ## Backlog
+- **SAS Viya probe, always on in the server version (needs a probe identity on the Viya side).** Today the probe runs
+  in each user's Studio with their sign-in and stops with the idle stop (30 min). To probe around the clock the
+  collector must run it, and the collector only has the SingleStore service account. Needs: a probe account (or an
+  OAuth client with client credentials and a compute context with a shared account) from the Viya admin, its secret
+  in the hub's Secret (`STUDIO_PROBE_*`), handed to the collector on stdin; then `probe_runs` in the repository
+  (`repository.TABLES`, a `remote` read for the Studios' panel) and the Studios stop probing themselves, as with the
+  alert checks. Also open: a UI test of the panel, and a chart of the response time over time.
 - **History tools round (2026-12-05, branch `claude/history-tools`)**: compare two tests, saved-statement slowdown
   alert, alerts checked by the collector in the server version, live top statements during a capture, test captures
   with a SAS Viya user (CAS sessions list + audit, by time). **Check on Zeus:** a VA report opened by another user

@@ -258,6 +258,9 @@ viya_files_connection,read,,reads only
 viya_files_delete,confirm,,"deletes, renames or creates files or folders"
 viya_files_mkdir,confirm,,"deletes, renames or creates files or folders"
 viya_files_rename,confirm,,"deletes, renames or creates files or folders"
+viya_probe_data,read,,reads only
+viya_probe_run,do,,runs the SAS Viya probe once: a Compute and a CAS session of its own that it deletes again
+viya_probe_update,never,,the user's own preferences: changed in the Alerts view or Settings only
 who_can_access,read,,reads only
 workload,read,,reads only
 workload_ask,never,,another assistant: the chat answers itself (no Claude inside Claude)

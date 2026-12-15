@@ -40,6 +40,12 @@
   .al-server table { width: 100%; border-collapse: collapse; font-size: var(--s2-fs-xs); margin-top: 6px; }
   .al-server td, .al-server th { text-align: left; padding: 3px 6px; border-top: 1px solid var(--s2-border-2); vertical-align: top; }
   .al-server td.d { color: var(--s2-text-2); word-break: break-word; }
+  .al-probe .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--s2-fs-xs); }
+  .al-probe .ctl input[type="number"] { width: 72px; }
+  .al-probe .ctl input[type="text"] { width: 300px; max-width: 100%; }
+  .al-probe .ctl input.obj { width: 90px; }
+  .al-probe td.n, .al-probe th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .al-probe .steps { color: var(--s2-text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -49,14 +55,17 @@ const { h, fmt } = S2;
 const root = document.getElementById("root");
 const REFRESH_MS = 15000;
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
-const state = { data: null, error: null, show: "open", busy: false, draft: {}, saving: false };
+const state = { data: null, error: null, show: "open", busy: false, draft: {}, saving: false, probe: null, probeDraft: null, probeBusy: false };
 const SEV = { critical: ["err", "Critical"], warning: ["warn", "Warning"], info: ["info", "Info"] };
 const ago = (t) => (t ? S2.fmt.relTime(t) : "–");
 const clock = (t) => (t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 
 async function load() {
+  // The SAS Viya probe's panel loads next to the alerts; if it can't, the alerts still show.
+  const probe = S2.callTool("viya_probe_data", {}).then((p) => { state.probe = p; }, () => {});
   try { state.data = await S2.callTool("alerts_data", {}); state.error = null; }
   catch (e) { state.error = e; }
+  await probe;
   render();
 }
 
@@ -140,6 +149,64 @@ function serverPanel(sv) {
         get: () => ({ columns: ["User", "Severity", "Alert", "Detail", "Last seen"], rows: rows.map((a) => [a.user, a.severity, a.title ?? a.kind, a.detail, a.last_seen]) }) })) : null));
 }
 
+// The SAS Viya probe: settings, the latest run and the statistics per period (from its local history).
+const PROBE_BADGE = { ok: ["ok", "OK"], fail: ["err", "Failed"], skipped: ["plain", "Skipped"] };
+async function probeAct(tool, args, message) {
+  state.probeBusy = true; render();
+  try {
+    state.probe = await S2.callTool(tool, args);
+    if (tool === "viya_probe_update") state.probeDraft = null;
+    S2.toast(typeof message === "function" ? message(state.probe) : message, "ok");
+    await load();  // a failed probe is an alert
+    if (S2.embedded()) window.parent.postMessage({ type: "s2-alerts-changed" }, "*");
+  } catch (e) { S2.toast(e.message, "err"); }
+  state.probeBusy = false; render();
+}
+function probePanel() {
+  const p = state.probe;
+  if (!p) return null;
+  const c = { ...p.config, ...(state.probeDraft ?? {}) };
+  const set = (k, v) => { state.probeDraft = { ...(state.probeDraft ?? {}), [k]: v }; const b = document.getElementById("al-probe-save"); if (b) b.disabled = false; };
+  if (!p.config.source) return h("section", { class: "s2-card al-server al-probe" }, h("h2", {}, "SAS Viya probe"),
+    h("div", { class: "line" }, "No SAS Viya connection is set up. Add one in Connections to probe SAS Viya."));
+  const latest = p.recent?.[0];
+  const names = ["auth", "compute", "cas", "report"].filter((n) => p.ranges.some((r) => r.probes[n]) || latest?.results.some((r) => r.name === n));
+  const cell = (s) => (s ? [h("strong", {}, `${fmt.number(s.availability, 2)} %`), ` · ${fmt.number(s.avg_s, 2)} s avg · ${fmt.number(s.max_s, 2)} s max · ${fmt.number(s.failures)} of ${fmt.number(s.runs)} failed`] : "–");
+  const stepsOf = (r) => Object.entries(r.steps ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${Number(v).toFixed(2)}`).join(" · ");
+  const st = p.status ?? {};
+  return h("section", { class: "s2-card al-server al-probe", "aria-label": "SAS Viya probe" },
+    h("h2", {}, "SAS Viya probe"),
+    h("div", { class: "line" },
+      `Checks that SAS Viya answers real work on ${p.config.source}: a Compute session that runs SAS code, a CAS session that runs actions` +
+      (p.config.report_id ? " and a report that renders. " : " (set a report to also render one). ") +
+      (p.config.enabled ? `On, every ${p.config.interval_s} s` : "Off") +
+      (latest ? ` · last run ${ago(latest.t)}` : " · no runs yet")),
+    st.last_error || p.error ? h("div", { class: "s2-error", style: { marginTop: "6px" } }, st.last_error || p.error) : null,
+    h("div", { class: "ctl" },
+      h("label", {}, h("input", { type: "checkbox", checked: Boolean(c.enabled), onchange: (e) => set("enabled", e.target.checked) }), " Run in the background every"),
+      h("input", { class: "s2-input", type: "number", min: "60", max: "3600", value: c.interval_s, "aria-label": "Probe interval in seconds", oninput: (e) => set("interval_s", Number(e.target.value)) }), "s",
+      h("input", { class: "s2-input", type: "text", value: c.report_id, placeholder: "Report id (optional)", "aria-label": "Report id", oninput: (e) => set("report_id", e.target.value.trim()) }),
+      h("input", { class: "s2-input obj", type: "text", value: c.report_object, placeholder: "Object", "aria-label": "Report object name", title: "The name of one object in the report, e.g. ve22", oninput: (e) => set("report_object", e.target.value.trim()) }),
+      h("button", { id: "al-probe-save", class: "s2-btn primary", disabled: state.probeBusy || !state.probeDraft, onclick: () => probeAct("viya_probe_update", state.probeDraft ?? {}, "Probe settings saved") }, "Save"),
+      h("button", { class: "s2-btn", disabled: state.probeBusy, title: "Starts a Compute and a CAS session of its own on SAS Viya and deletes them again", onclick: () => probeAct("viya_probe_run", {}, (r) => (r.run?.results?.some((x) => x.status === "fail") ? "Probe ran: something failed" : "Probe ran: all passed")) },
+        state.probeBusy ? h("span", { class: "s2-spinner" }) : null, "Run now")),
+    latest ? h("table", { "aria-label": "Latest probe run" },
+      h("tr", {}, ["Probe", "Status", "Seconds", "Latest run"].map((x, i) => h("th", { class: i === 2 ? "n" : "" }, x))),
+      latest.results.map((r) => h("tr", {},
+        h("td", {}, h("strong", {}, r.name)),
+        h("td", {}, h("span", { class: `s2-badge ${(PROBE_BADGE[r.status] ?? ["plain"])[0]}` }, (PROBE_BADGE[r.status] ?? [null, r.status])[1])),
+        h("td", { class: "n" }, r.status === "skipped" ? "" : Number(r.seconds).toFixed(2)),
+        h("td", { class: "d" }, r.message, stepsOf(r) ? h("div", { class: "steps" }, stepsOf(r)) : null)))) : null,
+    names.length ? h("table", { "aria-label": "Probe statistics per period" },
+      h("tr", {}, h("th", {}, "Availability"), p.ranges.map((r) => h("th", {}, r.label))),
+      names.map((n) => h("tr", {}, h("td", {}, h("strong", {}, n)), p.ranges.map((r) => h("td", { class: "d" }, cell(r.probes[n])))))) : null,
+    names.length ? h("div", { style: { marginTop: "6px" } }, S2.tableActions({ name: "viya-probe", what: "the SAS Viya probe statistics per period (availability %, average and slowest seconds, failed runs)",
+      get: () => ({ columns: ["Probe", "Period", "Runs", "Failed", "Availability %", "Avg s", "Max s"],
+        rows: p.ranges.flatMap((r) => names.filter((n) => r.probes[n]).map((n) => [n, r.label, r.probes[n].runs, r.probes[n].failures, r.probes[n].availability, r.probes[n].avg_s, r.probes[n].max_s])) }) })) : null,
+    h("div", { class: "al-note" }, "The probe uses your SAS Viya sign-in and sessions of its own named viya-probe, deleted after each run. A period only counts the runs made in it: " +
+      "nothing is recorded while this Studio isn't running. A failing probe is a critical alert until it passes again."));
+}
+
 function rulesPanel() {
   const d = state.data;
   const draft = state.draft;
@@ -179,7 +246,7 @@ function rulesPanel() {
       "The server checks the cluster in the background while it runs (read-only queries on information_schema, a few in parallel). ",
       "A long-running query or a full disk stays one alert (first / last seen, count) until it ends. Rules and history are kept in alerts.json in the server's data folder."));
 }
-const dirty = () => Object.keys(state.draft).length > 0 || state.draftSettings != null;
+const dirty = () => Object.keys(state.draft).length > 0 || state.draftSettings != null || state.probeDraft != null;
 function renderRulesDirty() { const b = document.getElementById("al-save"); if (b) b.disabled = state.saving || !dirty(); }
 async function saveRules() {
   state.saving = true;
@@ -218,6 +285,7 @@ function render() {
     state.error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Refresh failed: ${state.error.message}`) : null,
     st.last_error ? h("div", { class: "s2-error", style: { marginBottom: "10px" } }, `Last check: ${st.last_error}`) : null,
     serverPanel(d.server),
+    probePanel(),
     h("div", { class: "al-main" },
       h("div", {},
         h("div", { class: "al-bar" },
@@ -239,7 +307,7 @@ function render() {
 // Re-renders on a timer: hold them while a button is pressed, or the click is lost (S2.holdWhilePressed).
 render = S2.holdWhilePressed(render);
 
-setInterval(() => { if (!S2.isHidden() && !state.busy && !dirty()) load(); }, REFRESH_MS);
+setInterval(() => { if (!S2.isHidden() && !state.busy && !state.probeBusy && !dirty()) load(); }, REFRESH_MS);
 S2.onDisplayModeChange = () => { if (state.data) render(); };
 await S2.connect({
   name: "singlestore-alerts",
@@ -250,6 +318,8 @@ await S2.connect({
   onToolCancelled() { if (!state.data) root.replaceChildren(h("div", { class: "s2-empty" }, "Cancelled.")); },
 });
 window.addEventListener("s2:connection-changed", () => load());
+// The view opens with the alerts (the tool result); the SAS Viya probe's panel follows.
+S2.callTool("viya_probe_data", {}).then((p) => { state.probe = p; render(); }, () => {});
 </script>
 </body>
 </html>

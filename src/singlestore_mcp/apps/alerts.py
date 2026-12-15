@@ -12,7 +12,7 @@ from typing import Any
 from mcp.types import CallToolResult, ToolAnnotations
 
 from .. import alerts as checker
-from .. import remote
+from .. import remote, settings_store, viya_probe
 from ._core import APP_ONLY, apps, register_app, tool_result, with_browser_link
 
 URI = "ui://singlestore/alerts.html"
@@ -21,6 +21,8 @@ LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempot
 # Not sent again by the browser host after a reconnect: "acknowledge all" / "clear" repeated later would also take
 # alerts raised meanwhile.
 LOCAL_ONCE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
+# The SAS Viya probe starts (and deletes) a Compute and a CAS session of its own on SAS Viya.
+PROBE_RUN = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 
 register_app(
     URI,
@@ -103,3 +105,50 @@ def alerts_check_now() -> CallToolResult:
     result = checker.check_now_here_or_collector()
     st = checker.state()
     return tool_result(_summary(st), {**st, "check": result})
+
+
+# ------------------------------------------------------------------ the SAS Viya probe (its panel in the Alerts view)
+
+def _probe_summary(d: dict[str, Any]) -> str:
+    c = d["config"]
+    if not c["source"]:
+        return "SAS Viya probe: no SAS Viya connection is set up."
+    last = (d.get("recent") or [{}])[0].get("results") or []
+    line = ", ".join(f"{r['name']} {r['status']} ({r['seconds']} s)" for r in last) or "no runs yet"
+    return (f"SAS Viya probe on {c['source']}: {'on' if c['enabled'] else 'off'}, every {c['interval_s']} s. "
+            f"Latest run: {line}.")
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=READ_ONLY)
+def viya_probe_data() -> CallToolResult:
+    """The SAS Viya probe's settings, status, statistics per period (runs, failed runs, availability %, average and
+    slowest seconds per probe) and latest runs, for the Alerts view. Local history only: no call to SAS Viya."""
+    d = viya_probe.data()
+    return tool_result(_probe_summary(d), d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=PROBE_RUN)
+def viya_probe_run() -> CallToolResult:
+    """Run the SAS Viya probe now (also when its background check is off): a Compute session that runs SAS code, a CAS
+    session that runs actions, and the report render when a report is set. Keeps the result and returns the new data."""
+    run = viya_probe.run_once()
+    d = {**viya_probe.data(), "run": run}
+    return tool_result(_probe_summary(d), d)
+
+
+@apps.tool(resource_uri=URI, visibility=APP_ONLY, annotations=LOCAL_WRITE)
+def viya_probe_update(enabled: bool | None = None, interval_s: int | None = None, report_id: str | None = None,
+                      report_object: str | None = None) -> CallToolResult:
+    """Change the SAS Viya probe's settings (the same as Settings → Monitoring) and start or stop its background check."""
+    changes = {f"monitoring.viya_probe_{k}": v for k, v in (("enabled", enabled), ("interval_s", interval_s),
+                                                           ("report_id", report_id), ("report_object", report_object))
+               if v is not None}
+    if changes:
+        settings_store.set_many(changes)
+    if settings_store.get("monitoring.viya_probe_enabled"):
+        viya_probe.start()
+        viya_probe._wake.set()  # a new interval applies at once
+    else:
+        viya_probe.stop(timeout=2)
+    d = viya_probe.data()
+    return tool_result("SAS Viya probe settings saved.", d)

@@ -149,6 +149,19 @@ SPECS: tuple[Spec, ...] = (
     Spec("monitoring.metrics_retention_days", "monitoring", "Keep metrics for",
          "Metrics samples older than this are deleted.",
          "int", 7, lo=1, hi=400, unit="days", env="SINGLESTORE_MCP_METRICS_RETENTION_DAYS"),
+    Spec("monitoring.viya_probe_enabled", "monitoring", "SAS Viya probe",
+         "Check in the background that SAS Viya answers real work: a Compute session that runs SAS code, a CAS "
+         "session that runs actions and, with a report set below, a Visual Analytics report that renders. Uses your "
+         "SAS Viya sign-in and sessions of its own; results and statistics are in the Alerts view.",
+         "bool", False, env="SINGLESTORE_MCP_VIYA_PROBE", env_parse=_env_bool),
+    Spec("monitoring.viya_probe_interval_s", "monitoring", "SAS Viya probe interval",
+         "How often the SAS Viya probe runs.", "int", 300, lo=60, hi=3600, unit="s"),
+    Spec("monitoring.viya_probe_report_id", "monitoring", "SAS Viya probe: report id",
+         "The id of a small Visual Analytics report the probe renders. Empty: no report probe.",
+         "text", "", max_len=64),
+    Spec("monitoring.viya_probe_report_object", "monitoring", "SAS Viya probe: report object",
+         "The name of the object in that report to render and read data from (e.g. ve22). A whole report can render "
+         "blank when its first page is empty.", "text", "", max_len=64),
     # ---------------------------------------------------------------- Assistant
     Spec("assistant.account", "assistant", "Claude account",
          "Which Claude the Chat view and every Ask Claude run on: this PC's own Claude login, the company's account "
