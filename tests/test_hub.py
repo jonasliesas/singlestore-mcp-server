@@ -356,7 +356,11 @@ def test_idle_stop_and_restart(hub: Hub, logon: FakeSasLogon) -> None:
     ping(b)
     st = hub.spawner.get("alice")
     before = st.last_activity
-    time.sleep(0.05)
+    while True:  # the proxy may still stamp the request above a moment after its answer: wait until it has
+        time.sleep(0.05)
+        if st.last_activity == before:
+            break
+        before = st.last_activity
     assert b.get("/studio/ping").status == 200
     assert st.last_activity == before  # the pages' heartbeat isn't use
     st.last_activity = time.time() - hub.cfg.idle_minutes * 60 - 5
